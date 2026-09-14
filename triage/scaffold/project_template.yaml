@@ -1,0 +1,18 @@
+# Triage project configuration.
+# See the README for the full field reference. Edit the entities and indicators below
+# to match your research -- there can be as few as one of each, or as many as you need.
+
+name: "{project_name}"
+description: ""
+
+entities:
+  - name: "Example Entity"
+    aliases: ["Alias One", "Alias Two"]
+
+indicators:
+  - name: "example_indicator"
+    description: "Describe what counts as evidence for this indicator, in enough detail that someone unfamiliar with your research would recognize it in a report."
+
+model:
+  name: "claude-sonnet-5"
+  base_max_tokens: 4096

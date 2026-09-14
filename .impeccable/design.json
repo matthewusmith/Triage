@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-09-13T00:00:00Z",
+  "title": "Design System: Triage",
+  "extensions": {
+    "colorMeta": {
+      "ledger-navy": { "role": "primary", "displayName": "Ledger Navy", "canonical": "#2B3A55", "tonalRamp": ["#1A2333", "#2D3D5A", "#415780", "#5472A7", "#7A91BC", "#A1B1CF", "#C7D1E3", "#EEF1F6"] },
+      "reading-room-cream": { "role": "neutral", "displayName": "Reading Room Cream", "canonical": "#FAF6EF", "tonalRamp": ["#3A2C12", "#674D20", "#936E2E", "#C0903C", "#CFA966", "#DDC293", "#EBDBBF", "#F9F4EC"] },
+      "worn-ink": { "role": "neutral", "displayName": "Worn Ink", "canonical": "#241F18", "tonalRamp": ["#2E281F", "#514636", "#74644D", "#978265", "#AF9E87", "#C6BAAA", "#DDD7CD", "#F5F3F0"] },
+      "card-catalog-tan": { "role": "neutral", "displayName": "Card Catalog Tan", "canonical": "#F1EADA", "tonalRamp": ["#372D15", "#624F25", "#8C7235", "#B69445", "#C8AC6E", "#D8C498", "#E8DCC2", "#F8F4EC"] },
+      "verified-sage": { "role": "status", "displayName": "Verified Sage", "canonical": "#2F6B4F", "tonalRamp": ["#173527", "#295E45", "#3B8663", "#4DAF81", "#74C29D", "#9CD4BA", "#C5E5D6", "#EDF7F3"] },
+      "caution-amber": { "role": "status", "displayName": "Caution Amber", "canonical": "#92600F", "tonalRamp": ["#452E07", "#7A500D", "#AF7312", "#E49617", "#ECAE49", "#F2C67E", "#F7DDB3", "#FDF5E8"] },
+      "confirmed-green": { "role": "status", "displayName": "Confirmed Green", "canonical": "#0ca30c", "tonalRamp": ["#054705", "#097E09", "#0DB40D", "#11EA11", "#44F144", "#7BF57B", "#B1F9B1", "#E7FDE7"] },
+      "dismissed-red": { "role": "status", "displayName": "Dismissed Red", "canonical": "#d03b3b", "tonalRamp": ["#3E0F0F", "#6D1A1A", "#9C2525", "#CB3131", "#D85D5D", "#E48C8C", "#EFBBBB", "#FAEAEA"] }
+    },
+    "typographyMeta": {
+      "headline": { "displayName": "Headline", "purpose": "The one big title per screen -- page headers, a tracked group's name." },
+      "title": { "displayName": "Title", "purpose": "Wordmark and a report's own headline in the reader view." },
+      "body-serif": { "displayName": "Body - Serif", "purpose": "Continuous reading content: report paragraphs, a finding's assessment sentence." },
+      "body": { "displayName": "Body - Sans", "purpose": "UI text: buttons, inputs, table cells, filter labels." },
+      "label": { "displayName": "Label", "purpose": "Uppercase micro-headers and field labels; the system's only uppercase type." }
+    },
+    "shadows": [
+      { "name": "toast-float", "value": "0 8px 20px rgba(36,31,24,0.25)", "purpose": "The transient confirmation toast -- the one element meant to float above the page. No other surface uses a shadow." }
+    ],
+    "motion": [],
+    "breakpoints": [
+      { "name": "mobile", "value": "720px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one filled action per screen (e.g. \"Search press reporting\").",
+      "html": "<button class=\"ds-btn-primary\">Search press reporting →</button>",
+      "css": ".ds-btn-primary { padding: 14px 28px; font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 15px; font-weight: 600; border: none; border-radius: 4px; background: var(--accent, #2B3A55); color: #fff; cursor: pointer; } .ds-btn-primary:hover { background: var(--accent-dark, #1F2C43); } .ds-btn-primary:focus-visible { outline: 2px solid var(--accent, #2B3A55); outline-offset: 1px; } .ds-btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "An outlined, lower-emphasis action (e.g. \"Export results\").",
+      "html": "<button class=\"ds-btn-secondary\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"></path><polyline points=\"7 10 12 15 17 10\"></polyline><line x1=\"12\" y1=\"15\" x2=\"12\" y2=\"3\"></line></svg> Export results</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 14px; font-weight: 500; border: 1px solid var(--accent, #2B3A55); border-radius: 4px; background: #fff; color: var(--accent, #2B3A55); cursor: pointer; } .ds-btn-secondary:hover { background: var(--surface-alt, #F1EADA); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--accent, #2B3A55); outline-offset: 1px; }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "A borderless icon+text link, always paired with an inline icon (e.g. \"Back to results\").",
+      "html": "<button class=\"ds-btn-ghost\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"19\" y1=\"12\" x2=\"5\" y2=\"12\"></line><polyline points=\"12 19 5 12 12 5\"></polyline></svg> Back to results</button>",
+      "css": ".ds-btn-ghost { display: inline-flex; align-items: center; gap: 6px; padding: 8px 4px; font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 14px; font-weight: 500; border: none; background: none; color: var(--accent, #2B3A55); cursor: pointer; } .ds-btn-ghost:hover { color: var(--accent-dark, #1F2C43); } .ds-btn-ghost:focus-visible { outline: 2px solid var(--accent, #2B3A55); outline-offset: 1px; }"
+    },
+    {
+      "name": "Filter Chip",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "An inactive pill filter (verification status, indicator, review status, or timeframe).",
+      "html": "<button class=\"ds-chip\">Supported (4)</button>",
+      "css": ".ds-chip { padding: 7px 14px; font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 13px; font-weight: 500; border-radius: 999px; border: 1px solid var(--border, #E3DACB); background: #fff; color: var(--ink, #241F18); cursor: pointer; } .ds-chip:hover { border-color: var(--ink, #241F18); } .ds-chip:focus-visible { outline: 2px solid var(--accent, #2B3A55); outline-offset: 1px; }"
+    },
+    {
+      "name": "Filter Chip -- Active",
+      "kind": "chip",
+      "refersTo": "chip-active",
+      "description": "The selected state of a filter chip -- inverts to solid ink.",
+      "html": "<button class=\"ds-chip-active\">Supported (4)</button>",
+      "css": ".ds-chip-active { padding: 7px 14px; font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 13px; font-weight: 500; border-radius: 999px; border: 1px solid var(--ink, #241F18); background: var(--ink, #241F18); color: #FDFBF6; cursor: pointer; } .ds-chip-active:focus-visible { outline: 2px solid var(--accent, #2B3A55); outline-offset: 1px; }"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "A single-line text field, e.g. the group-name search field.",
+      "html": "<input class=\"ds-input\" type=\"text\" placeholder=\"e.g. Sinaloa Cartel\">",
+      "css": ".ds-input { width: 100%; padding: 12px 14px; font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 16px; border: 1px solid #D9CFBC; border-radius: 4px; background: #fff; color: var(--ink, #241F18); } .ds-input::placeholder { color: var(--ink-faint, #A69C8B); } .ds-input:focus-visible { outline: 2px solid var(--accent, #2B3A55); outline-offset: 1px; }"
+    },
+    {
+      "name": "Indicator Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "One indicator's roll-up on the Overview screen -- name, synthesized summary, counts.",
+      "html": "<div class=\"ds-card\"><p class=\"ds-card-name\">Violence</p><p class=\"ds-card-summary\">Findings describe an escalation in inter-faction violence, including a kidnapping and killing of mine workers.</p><p class=\"ds-card-stats\">6 findings &middot; 4 supported &middot; 2 overstated</p><p class=\"ds-card-reviewed\">2 of 6 reviewed</p></div>",
+      "css": ".ds-card { background: #fff; border: 1px solid var(--border, #E3DACB); border-radius: 8px; padding: 18px; cursor: pointer; } .ds-card:hover { border-color: var(--accent, #2B3A55); } .ds-card-name { margin: 0 0 10px; font-family: 'Source Serif 4', Georgia, serif; font-weight: 700; font-size: 17px; color: var(--ink, #241F18); } .ds-card-summary { margin: 0 0 14px; font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 14px; line-height: 1.55; color: var(--ink, #241F18); } .ds-card-stats { margin: 0 0 6px; font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 13px; color: var(--ink-muted, #6B6255); } .ds-card-reviewed { margin: 0; font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 12px; color: var(--ink-faint, #A69C8B); }"
+    },
+    {
+      "name": "Status Pill",
+      "kind": "custom",
+      "refersTo": "chip",
+      "description": "A filled label always paired with a text word -- verification (sage/amber) or review (green/red) status.",
+      "html": "<span class=\"ds-status-pill ds-status-pill--supported\">Supported</span>",
+      "css": ".ds-status-pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 12px; font-weight: 600; } .ds-status-pill--supported { background: #E7F1EA; color: #2F6B4F; } .ds-status-pill--overstated { background: #FBF0DC; color: #92600F; } .ds-status-pill--confirmed { background: #E3F3E3; color: #0ca30c; } .ds-status-pill--dismissed { background: #FBE7E7; color: #d03b3b; }"
+    },
+    {
+      "name": "Topbar",
+      "kind": "nav",
+      "refersTo": "card",
+      "description": "The persistent top bar -- wordmark, tagline, and a contextual back-to-search link.",
+      "html": "<div class=\"ds-topbar\"><div class=\"ds-topbar-brand\"><span class=\"ds-wordmark\">TRIAGE</span><span class=\"ds-tagline\">Press reporting analysis</span></div><button class=\"ds-btn-ghost\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"19\" y1=\"12\" x2=\"5\" y2=\"12\"></line><polyline points=\"12 19 5 12 12 5\"></polyline></svg> New search</button></div>",
+      "css": ".ds-topbar { display: flex; align-items: center; justify-content: space-between; padding: 20px 40px; border-bottom: 1px solid var(--border, #E3DACB); background: #FDFBF6; } .ds-topbar-brand { display: flex; align-items: baseline; } .ds-wordmark { font-family: 'Source Serif 4', Georgia, serif; font-weight: 700; font-size: 22px; letter-spacing: 0.04em; color: var(--accent, #2B3A55); } .ds-tagline { font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 13px; color: var(--ink-muted, #6B6255); margin-left: 14px; } .ds-btn-ghost { display: inline-flex; align-items: center; gap: 6px; padding: 8px 4px; font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 14px; font-weight: 500; border: none; background: none; color: var(--accent, #2B3A55); cursor: pointer; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Reading Room",
+    "overview": "Triage looks like a quiet archive reading room, not a SaaS dashboard: warm cream paper, a serif for anything meant to be read closely, hairline borders instead of shadows, and a single navy accent spent sparingly. The system exists to support long stretches of careful reading and judgment -- an analyst opening report after report, deciding what to trust -- so nothing competes with the text on the page. Chrome (labels, filters, buttons) stays small, sans-serif, and procedural; content (a report's prose, a finding's assessment) gets the serif and the room to breathe.\n\nTwo color families do double duty without colliding: a muted, editorial pair (sage green / amber) reports what the pipeline itself concluded (verification_status -- supported vs. overstated/unsupported), while a brighter, more conventional pair (green / red) reports what the analyst personally decided (review_status -- confirmed vs. dismissed). The distinction is deliberate: machine confidence reads as part of the page's quiet palette; a human's own decision reads with the immediacy of a checkmark or an X.\n\nNothing in the system currently uses shadows except one element built to visually float above the page rather than sit on it: the toast notification. Everything else -- cards, tables, panels, buttons -- is flat, bounded only by a 1px hairline border.",
+    "keyCharacteristics": [
+      "Warm cream paper background, serif reading type, sans-serif structural chrome",
+      "One filled navy action per screen; everything else outlined or ghost",
+      "Flat by default -- hairline borders carry all separation, no drop shadows on structural surfaces",
+      "Full-pill shapes for anything that behaves like a tag, filter, or status; small rectangular radii for anything that behaves like a container",
+      "Two deliberately distinct color pairs for \"what the pipeline concluded\" vs. \"what the analyst decided\""
+    ],
+    "rules": [
+      { "name": "The Two Ledgers Rule", "body": "Verification status and review status never share a color family. If a future screen needs to show both at once, keep the muted sage/amber pair for the pipeline's own verdict and the bright green/red pair for the analyst's; collapsing them into one palette erases the distinction the whole review workflow is built on.", "section": "colors" },
+      { "name": "The Two Voices Rule", "body": "Serif is for reading; sans is for operating. A sentence the analyst is meant to read start-to-finish (an assessment, a report paragraph, a page headline) is serif. A word or number the analyst scans rather than reads (a label, a count, a filename) is sans. Neither font stands in for the other.", "section": "typography" },
+      { "name": "The Flat Reading Room Rule", "body": "Nothing at rest gets a shadow. If something needs to announce itself as temporary or above the page -- a toast, a future modal -- that is exactly when a shadow is earned; a shadow on a card or a button would say the paper metaphor doesn't apply to it, which isn't true anywhere yet.", "section": "elevation" },
+      { "name": "The Container/Tag Split Rule", "body": "If a new element holds content, it gets a small rectangular radius (4-8px depending on size). If a new element is a piece of metadata -- a status, a filter, a count -- it gets a full pill. A rectangular chip or a pill-shaped card both violate the same rule from opposite directions.", "section": "shapes" }
+    ],
+    "dos": [
+      "Do keep exactly one filled Ledger Navy (button-primary) action visible per screen. Every other action is a ghost, secondary, or chip.",
+      "Do give a full-pill (999px) radius to anything that behaves like a tag, filter, or status, and a small rectangular radius (4-8px) to anything that behaves like a container -- never the reverse.",
+      "Do keep the muted Verified Sage / Caution Amber pair reserved for verification_status and the brighter Confirmed Green / Dismissed Red pair reserved for review_status. Never let a new status borrow the other pair's colors.",
+      "Do set reading content (report paragraphs, a finding's assessment sentence, page headlines) in Source Serif 4, and structural/UI text (labels, filters, buttons, metadata) in IBM Plex Sans. Never swap the two roles.",
+      "Do pair every status pill and dot with a visible text word; color never carries meaning alone anywhere in the system today."
+    ],
+    "donts": [
+      "Don't add a box-shadow to any structural surface (cards, tables, panels, buttons, inputs). The one shadow in the system belongs to the toast, because it is the one element meant to float above the page rather than sit on it.",
+      "Don't introduce a third font family or a second serif/sans pairing -- Source Serif 4 and IBM Plex Sans are the whole type system.",
+      "Don't invent a third color family for a new kind of status. Extend one of the two existing pairs, or bring a genuinely new decision to a Named Rule discussion before adding a third.",
+      "Don't drop the uppercase treatment or letter-spacing on Label type to save space -- at 11-13px, the wide letter-spacing is what keeps it legible, not decoration."
+    ]
+  }
+}

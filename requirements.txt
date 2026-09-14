@@ -1,0 +1,6 @@
+anthropic>=0.40.0
+pydantic>=2.7
+python-dotenv
+pypdf
+pyyaml
+flask>=3.0

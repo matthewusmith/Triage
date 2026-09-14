@@ -1,0 +1,6 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "live: hits the real Anthropic API; excluded by default (deselect with -m \"not live\")",
+]
+addopts = "-m \"not live\""

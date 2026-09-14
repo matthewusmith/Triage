@@ -1,0 +1,108 @@
+# Product
+
+<!-- impeccable:product-schema 1 -->
+
+## Platform
+
+web
+
+## Users
+
+Research analysts and researchers tracking specific entities (cartels, terrorist
+groups, criminal organizations, or any organization of interest) through press
+reporting -- including analysts without coding skills. The intended audience is a
+team or organization: each analyst runs their own local copy of Triage (their own
+process, their own SQLite database, their own API keys) rather than sharing one
+hosted instance. The person building Triage is currently also its only user, but the
+product is meant to be handed to other analysts as-is, not rearchitected for
+multi-tenancy first.
+
+## Product Purpose
+
+Triage turns hundreds of unstructured press reports into a small set of
+evidence-grounded, reviewable findings about entities and indicators a researcher
+defines. It exists to replace manual read-everything triage: a researcher defines
+entities (with aliases) and indicators (the things they want to know about each
+entity) once, and Triage searches recent press coverage (via Tavily), decides which
+documents are relevant, extracts findings, and checks each one twice before showing
+it to the analyst. Success is an analyst going from "hundreds of articles" to a
+reviewed, exportable set of findings -- each carrying enough evidence and trust
+signal that they can decide for themselves how much to rely on it -- in one sitting.
+
+## Positioning
+
+Unlike a naive "summarize these articles with an LLM" tool, Triage never presents a
+finding without two independent, visible trust checks: a deterministic
+substring/fuzzy match confirming the extracted quote actually appears in the source
+document (`grounding_status`), and a second LLM pass that checks whether the
+finding's assessment is a fair reading of that quote or overreaches it
+(`verification_status`: supported / overstated / unsupported). Nothing is silently
+dropped -- a finding with a fabricated quote or an overstated conclusion still shows
+up, flagged, rather than being filtered out or fixed invisibly. This is what lets an
+analyst working through volume trust the tool's flags instead of re-reading every
+source themselves.
+
+## Operating Context
+
+An analyst's session: enter a group name, optional aliases, one or more indicators
+(a name plus a description of what counts as evidence), and a required search
+timeframe (a relative preset or an explicit date range) into the web app's search
+form. Submitting kicks off a background pipeline run: Tavily search -> ingest ->
+relevance triage -> extraction -> verification -> an indicator-level roll-up
+summary. The analyst then works an Overview screen (stats, one card per indicator
+with a synthesized summary sentence, a list of the source reports returned) and a
+Findings screen (filterable by verification status, indicator, and the analyst's own
+review status), opening a Report view per finding that highlights the exact quote in
+the original article and lets the analyst mark it confirmed/dismissed with a note
+before moving to the next finding. An analyst can also upload their own report files
+(.pdf/.txt/.md) alongside a Tavily search. A session ends with exporting the
+reviewed results as CSVs (one row per finding, plus two relevance-summary files) for
+further analysis outside the tool. The same workflow exists as a CLI
+(`triage init/search/ingest/run/export/status`) for scripting or non-web use.
+
+## Capabilities and Constraints
+
+- Backend: Python, a SQLite database per research project (documents, relevance
+  verdicts, datapoints/findings, LLM call log, analyst review state, cached
+  indicator summaries).
+- One project directory per tracked group, auto-created by the web app from the
+  group name; the analyst never manages "projects" directly.
+- The full pipeline is sequential per document (no concurrency) -- reruns skip
+  already-processed documents unless forced, so an interrupted run can just be
+  restarted.
+- Background pipeline runs execute on an in-memory job registry (daemon threads),
+  polled by the frontend -- appropriate for one local analyst at a time, not a
+  durable multi-user queue.
+- Requires `ANTHROPIC_API_KEY` and `TAVILY_API_KEY` per local install; no built-in
+  auth, accounts, or multi-tenant data separation, by design (see Users).
+- Indicator names must be identifier-safe (letters/digits/underscore) at the config
+  layer; the web UI's human-readable labels are slugified/prettified at the
+  boundary.
+- No built-in accuracy scoring against a hand-labeled sample yet -- a known,
+  intentional gap for now.
+
+## Evidence on Hand
+
+Real end-to-end runs exist against the Sinaloa Cartel (both a CLI scratch project and
+a web-app project directory) -- genuine Tavily search results and Anthropic-graded
+findings, including real examples of `overstated` verdicts the pipeline correctly
+flagged (e.g. a quote hedged with "believed to be" whose extracted assessment stated
+it as settled fact). No fabricated testimonials, benchmarks, or customer references
+exist or should be introduced.
+
+## Product Principles
+
+1. Never hide a flagged finding -- grounding and verification failures stay visible
+   with their reasoning attached; the analyst decides, the tool doesn't filter.
+2. Every claim on screen traces to a real quote in a real source document the
+   analyst can open and re-read in context.
+3. The analyst is the primary audience for craft, not a developer -- no CLI
+   knowledge, no code, no notion of "projects" should be required to search, review,
+   and export.
+4. Distributed, not centralized -- each analyst's install is self-contained (own
+   data, own keys, own process); the product does not assume or require a shared
+   backend.
+
+## Accessibility & Inclusion
+
+No accessibility standard has been established as a requirement yet.

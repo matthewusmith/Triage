@@ -1,0 +1,17 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# researcher project directories are typically kept outside this repo, but
+# ignore them here too in case a scratch project is created inside it
+*.db
+/exports/
+.ipynb_checkpoints/
+
+# auto-created per-search project directories from `triage webapp` (default
+# --projects-dir); same rationale as scratch-project above
+/web-projects/
+/scratch-project/

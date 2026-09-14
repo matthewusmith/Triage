@@ -1,0 +1,963 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600;8..60,700&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    a { color: #2B3A55; }
+    a:hover { color: #1F2C43; }
+    input, textarea, button { font-family: 'IBM Plex Sans', system-ui, sans-serif; }
+    input:focus, textarea:focus, button:focus-visible { outline: 2px solid #2B3A55; outline-offset: 1px; }
+    ::placeholder { color: #A69C8B; }
+  </style>
+</helmet>
+
+<div id="triage-scroll-root" style="min-height: 100vh; width: 100%; background: #FAF6EF; font-family: 'IBM Plex Sans', system-ui, sans-serif; color: #241F18; display: flex; flex-direction: column;">
+
+  <!-- Top bar -->
+  <div style="display: flex; align-items: center; justify-content: space-between; padding: 20px 40px; border-bottom: 1px solid #E3DACB; background: #FDFBF6;">
+    <div style="display: flex; align-items: baseline; gap: 14px;">
+      <span style="font-family: 'Source Serif 4', Georgia, serif; font-weight: 700; font-size: 22px; letter-spacing: 0.04em; color: {{accent}};">TRIAGE</span>
+      <span style="font-size: 13px; color: #6B6255;">Press reporting analysis</span>
+    </div>
+    <sc-if value="{{showBackLink}}" hint-placeholder-val="{{false}}">
+      <button onClick="{{goToSearch}}" style="display: flex; align-items: center; gap: 6px; background: none; border: none; cursor: pointer; padding: 8px 4px; font-size: 14px; color: {{accent}}; font-weight: 500;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+        New search
+      </button>
+    </sc-if>
+  </div>
+
+  <!-- ===================== SEARCH VIEW ===================== -->
+  <sc-if value="{{isSearchView}}" hint-placeholder-val="{{true}}">
+    <div style="flex: 1; display: flex; justify-content: center; padding: 56px 24px 80px;">
+      <div style="width: 100%; max-width: 720px;">
+        <h1 style="font-family: 'Source Serif 4', Georgia, serif; font-weight: 700; font-size: 34px; margin: 0 0 8px;">Start a new search</h1>
+        <p style="font-size: 15px; color: #6B6255; line-height: 1.6; margin: 0 0 40px;">Enter the group you're researching and the indicators you want Triage to look for. Triage will search recent press coverage, pull out grounded findings, and flag anything that overreaches.</p>
+
+        <!-- Group name -->
+        <div style="margin-bottom: 28px;">
+          <label style="display: block; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: #6B6255; margin-bottom: 8px;">Group</label>
+          <input type="text" value="{{groupName}}" onChange="{{updateGroupName}}" placeholder="e.g. Sinaloa Cartel" style="width: 100%; padding: 12px 14px; font-size: 16px; border: 1px solid #D9CFBC; border-radius: 4px; background: #FFFFFF; color: #241F18;">
+        </div>
+
+        <!-- Aliases -->
+        <div style="margin-bottom: 36px;">
+          <label style="display: block; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: #6B6255; margin-bottom: 8px;">Also known as <span style="text-transform: none; font-weight: 400; color: #A69C8B;">(optional)</span></label>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
+            <sc-for list="{{aliases}}" as="alias" hint-placeholder-count="2">
+              <span style="display: inline-flex; align-items: center; gap: 6px; background: #F1EADA; border: 1px solid #E3DACB; border-radius: 999px; padding: 6px 8px 6px 14px; font-size: 14px;">
+                {{alias.text}}
+                <button onClick="{{alias.onRemove}}" aria-label="Remove" style="display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 999px; border: none; background: transparent; color: #6B6255; cursor: pointer;">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+              </span>
+            </sc-for>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <input type="text" value="{{aliasInput}}" onChange="{{updateAliasInput}}" onKeyDown="{{aliasKeyDown}}" placeholder="Add an alias and press Enter" style="flex: 1; padding: 10px 12px; font-size: 14px; border: 1px solid #D9CFBC; border-radius: 4px; background: #FFFFFF; color: #241F18;">
+            <button onClick="{{addAlias}}" style="padding: 10px 18px; font-size: 14px; font-weight: 500; border: 1px solid #D9CFBC; border-radius: 4px; background: #FFFFFF; color: #241F18; cursor: pointer;">Add</button>
+          </div>
+        </div>
+
+        <!-- Indicators -->
+        <div style="margin-bottom: 12px; display: flex; align-items: baseline; justify-content: space-between;">
+          <div>
+            <label style="display: block; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: #6B6255; margin-bottom: 4px;">Indicators</label>
+            <p style="margin: 0; font-size: 13px; color: #6B6255;">What do you want to know about this group? Add as many as you need.</p>
+          </div>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px;">
+          <sc-for list="{{indicators}}" as="ind" hint-placeholder-count="3">
+            <div style="position: relative; background: #FFFFFF; border: 1px solid #E3DACB; border-radius: 6px; padding: 16px 44px 16px 16px;">
+              <button onClick="{{ind.onRemove}}" aria-label="Remove indicator" style="position: absolute; top: 12px; right: 12px; display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 999px; border: none; background: transparent; color: #A69C8B; cursor: pointer;">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+              <input type="text" value="{{ind.name}}" onChange="{{ind.onNameChange}}" placeholder="Indicator name, e.g. Leadership" style="width: 100%; margin-bottom: 8px; padding: 8px 10px; font-size: 15px; font-weight: 600; border: 1px solid #E3DACB; border-radius: 4px; background: #FDFBF6; color: #241F18;">
+              <textarea rows="2" value="{{ind.description}}" onChange="{{ind.onDescChange}}" placeholder="What counts as evidence for this indicator?" style="width: 100%; padding: 8px 10px; font-size: 14px; line-height: 1.5; border: 1px solid #E3DACB; border-radius: 4px; background: #FDFBF6; color: #241F18; resize: vertical;"></textarea>
+            </div>
+          </sc-for>
+        </div>
+
+        <button onClick="{{addIndicator}}" style="display: flex; align-items: center; gap: 6px; background: none; border: none; cursor: pointer; padding: 8px 4px; font-size: 14px; color: {{accent}}; font-weight: 500; margin-bottom: 36px;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+          Add indicator
+        </button>
+
+        <!-- Timeframe -->
+        <div style="margin-bottom: 12px;">
+          <label style="display: block; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: #6B6255; margin-bottom: 4px;">Timeframe</label>
+          <p style="margin: 0; font-size: 13px; color: #6B6255;">Only articles published in this window will be searched. Required for every search.</p>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+          <sc-for list="{{timeframeChips}}" as="chip" hint-placeholder-count="4">
+            <button onClick="{{chip.onClick}}" style="padding: 9px 16px; font-size: 14px; font-weight: 500; border-radius: 6px; cursor: pointer; border: 1px solid {{chip.borderColor}}; background: {{chip.bg}}; color: {{chip.fg}};">{{chip.label}}</button>
+          </sc-for>
+          <button onClick="{{setTimeframeCustom}}" style="padding: 9px 16px; font-size: 14px; font-weight: 500; border-radius: 6px; cursor: pointer; border: 1px solid {{customChipBorderColor}}; background: {{customChipBg}}; color: {{customChipFg}};">Custom range</button>
+        </div>
+        <sc-if value="{{isCustomMode}}" hint-placeholder-val="{{false}}">
+          <div style="display: flex; gap: 12px; margin-bottom: 8px;">
+            <div style="flex: 1;">
+              <label style="display: block; font-size: 12px; color: #6B6255; margin-bottom: 6px;">Start date</label>
+              <input type="date" value="{{customStart}}" onChange="{{updateCustomStart}}" style="width: 100%; padding: 10px 12px; font-size: 14px; border: 1px solid #D9CFBC; border-radius: 4px; background: #FFFFFF; color: #241F18;">
+            </div>
+            <div style="flex: 1;">
+              <label style="display: block; font-size: 12px; color: #6B6255; margin-bottom: 6px;">End date</label>
+              <input type="date" value="{{customEnd}}" onChange="{{updateCustomEnd}}" style="width: 100%; padding: 10px 12px; font-size: 14px; border: 1px solid #D9CFBC; border-radius: 4px; background: #FFFFFF; color: #241F18;">
+            </div>
+          </div>
+          <sc-if value="{{showCustomWarning}}" hint-placeholder-val="{{false}}">
+            <p style="font-size: 13px; color: #92600F; margin: 0 0 8px;">Enter both a start and end date to continue.</p>
+          </sc-if>
+        </sc-if>
+        <div style="margin-bottom: 32px;"></div>
+
+        <div style="display: flex; align-items: center; justify-content: flex-end; gap: 16px;">
+          <sc-if value="{{loading}}" hint-placeholder-val="{{false}}">
+            <span style="font-size: 14px; color: #6B6255;">Searching press reporting…</span>
+          </sc-if>
+          <button onClick="{{submitSearch}}" disabled="{{submitDisabled}}" style="padding: 14px 28px; font-size: 15px; font-weight: 600; border: none; border-radius: 4px; background: {{accent}}; color: #FFFFFF; cursor: {{submitCursor}}; opacity: {{submitOpacity}};">
+            Search press reporting →
+          </button>
+        </div>
+        <p style="text-align: right; font-size: 12px; color: #A69C8B; margin-top: 10px;">Reviews up to 20 recent articles per group.</p>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- ===================== RESULTS VIEW ===================== -->
+  <sc-if value="{{isResultsView}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 40px 40px 80px; max-width: 1180px; width: 100%; margin: 0 auto;">
+
+      <div style="display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 6px;">
+        <h1 style="font-family: 'Source Serif 4', Georgia, serif; font-weight: 700; font-size: 32px; margin: 0;">{{groupName}}</h1>
+        <div style="position: relative;">
+          <button onClick="{{doExport}}" style="display: flex; align-items: center; gap: 8px; padding: 10px 18px; font-size: 14px; font-weight: 500; border: 1px solid {{accent}}; border-radius: 4px; background: #FFFFFF; color: {{accent}}; cursor: pointer;">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            Export results
+          </button>
+          <sc-if value="{{showExportToast}}" hint-placeholder-val="{{false}}">
+            <div style="position: absolute; top: 46px; right: 0; width: 260px; background: #241F18; color: #FDFBF6; font-size: 13px; line-height: 1.5; padding: 12px 14px; border-radius: 6px; box-shadow: 0 8px 20px rgba(36,31,24,0.25); z-index: 5;">
+              Exported datapoints.csv, relevance_summary.csv and relevance_entities.csv.
+            </div>
+          </sc-if>
+        </div>
+      </div>
+      <p style="font-size: 14px; color: #6B6255; margin: 0 0 24px;">10 reports reviewed &middot; 69 findings extracted &middot; {{timeframeLabel}}</p>
+
+      <!-- Results tab bar -->
+      <div style="display: flex; gap: 4px; border-bottom: 1px solid #E3DACB; margin-bottom: 28px;">
+        <sc-for list="{{resultsTabs}}" as="tab" hint-placeholder-count="2">
+          <button onClick="{{tab.onClick}}" style="padding: 10px 18px; font-size: 14px; font-weight: 600; border: none; border-radius: 6px 6px 0 0; cursor: pointer; background: {{tab.bg}}; color: {{tab.fg}};">
+            {{tab.label}}
+          </button>
+        </sc-for>
+      </div>
+
+      <!-- ---- Overview tab ---- -->
+      <sc-if value="{{isOverviewTab}}" hint-placeholder-val="{{true}}">
+        <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: #E3DACB; border: 1px solid #E3DACB; border-radius: 8px; overflow: hidden; margin-bottom: 28px;">
+          <sc-for list="{{overviewStats}}" as="stat" hint-placeholder-count="4">
+            <div style="background: #FFFFFF; padding: 16px 18px;">
+              <p style="margin: 0 0 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: #A69C8B;">{{stat.label}}</p>
+              <p style="margin: 0; font-size: 15px; font-weight: 600; color: #241F18;">{{stat.value}}</p>
+            </div>
+          </sc-for>
+        </div>
+
+        <p style="margin: 0 0 12px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: #6B6255;">By indicator</p>
+        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 28px;">
+          <sc-for list="{{indicatorSummaries}}" as="card" hint-placeholder-count="6">
+            <div onClick="{{card.onClick}}" style="background: #FFFFFF; border: 1px solid #E3DACB; border-radius: 8px; padding: 18px; cursor: pointer;">
+              <p style="margin: 0 0 10px; font-family: 'Source Serif 4', Georgia, serif; font-weight: 700; font-size: 17px;">{{card.name}}</p>
+              <p style="margin: 0 0 14px; font-size: 14px; line-height: 1.55; color: #241F18;">{{card.summary}}</p>
+              <p style="margin: 0 0 6px; font-size: 13px; color: #6B6255;">{{card.count}} findings &middot; {{card.supported}} supported &middot; {{card.overstated}} overstated</p>
+              <p style="margin: 0; font-size: 12px; color: #A69C8B;">{{card.reviewedLabel}}</p>
+            </div>
+          </sc-for>
+        </div>
+
+        <p style="margin: 0 0 12px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: #6B6255;">Reports returned</p>
+        <div style="border: 1px solid #E3DACB; border-radius: 8px; overflow: hidden; background: #FFFFFF; margin-bottom: 28px;">
+          <sc-for list="{{sourceSummaries}}" as="src" hint-placeholder-count="4">
+            <div onClick="{{src.onClick}}" style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 18px; border-bottom: 1px solid #EFE9DA; cursor: pointer;">
+              <div>
+                <p style="margin: 0 0 3px; font-size: 14px; font-weight: 600; color: #241F18;">{{src.outlet}}</p>
+                <p style="margin: 0; font-size: 13px; color: #6B6255;">{{src.title}}</p>
+              </div>
+              <div style="text-align: right; white-space: nowrap;">
+                <p style="margin: 0 0 3px; font-size: 12px; color: #A69C8B;">{{src.published}}</p>
+                <p style="margin: 0; font-size: 12px; color: #6B6255;">{{src.countLabel}}</p>
+              </div>
+            </div>
+          </sc-for>
+        </div>
+
+        <button onClick="{{startReviewing}}" style="width: 100%; text-align: left; padding: 18px 20px; background: {{accent}}; border: none; border-radius: 8px; cursor: pointer; font-size: 15px; color: #FFFFFF; font-weight: 600;">Start reviewing →</button>
+      </sc-if>
+
+      <!-- ---- Findings tab ---- -->
+      <sc-if value="{{isFindingsTab}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px;">
+          <sc-for list="{{statusChips}}" as="chip" hint-placeholder-count="3">
+            <button onClick="{{chip.onClick}}" style="padding: 7px 14px; font-size: 13px; font-weight: 500; border-radius: 999px; cursor: pointer; border: 1px solid {{chip.borderColor}}; background: {{chip.bg}}; color: {{chip.fg}};">
+              {{chip.label}}
+            </button>
+          </sc-for>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;">
+          <sc-for list="{{indicatorChips}}" as="chip" hint-placeholder-count="7">
+            <button onClick="{{chip.onClick}}" style="padding: 6px 13px; font-size: 13px; border-radius: 999px; cursor: pointer; border: 1px solid #E3DACB; background: {{chip.bg}}; color: {{chip.fg}}; font-weight: {{chip.weight}};">
+              {{chip.label}}
+            </button>
+          </sc-for>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;">
+          <sc-for list="{{reviewChips}}" as="chip" hint-placeholder-count="4">
+            <button onClick="{{chip.onClick}}" style="padding: 6px 13px; font-size: 13px; border-radius: 999px; cursor: pointer; border: 1px solid {{chip.borderColor}}; background: {{chip.bg}}; color: {{chip.fg}};">
+              {{chip.label}}
+            </button>
+          </sc-for>
+        </div>
+        <p style="font-size: 12px; font-style: italic; color: #A69C8B; margin: 0 0 22px;">Showing {{visibleCount}} of 69 findings for this prototype.</p>
+
+        <div style="border: 1px solid #E3DACB; border-radius: 8px; overflow: hidden; background: #FFFFFF;">
+          <div style="display: grid; grid-template-columns: 18px 150px 1fr 110px 190px; gap: 0; background: #F1EADA; border-bottom: 1px solid #E3DACB; padding: 12px 20px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: #6B6255;">
+            <div></div>
+            <div>Indicator</div>
+            <div>Finding</div>
+            <div>Verification</div>
+            <div>Source</div>
+          </div>
+          <sc-for list="{{filteredRows}}" as="row" hint-placeholder-count="6">
+            <div onClick="{{row.onOpen}}" style="display: grid; grid-template-columns: 18px 150px 1fr 110px 190px; gap: 0; padding: 16px 20px; border-bottom: 1px solid #EFE9DA; cursor: pointer; align-items: start;">
+              <div style="padding-top: 6px;"><span style="display: block; width: 8px; height: 8px; border-radius: 999px; background: {{row.reviewDotColor}};"></span></div>
+              <div style="font-size: 13px; color: #6B6255; padding-top: 2px;">{{row.indicator}}</div>
+              <div style="padding-right: 16px;">
+                <p style="margin: 0 0 6px; font-family: 'Source Serif 4', Georgia, serif; font-size: 15px; line-height: 1.5;">{{row.assessment}}</p>
+                <p style="margin: 0; font-size: 13px; font-style: italic; color: #8A8069; line-height: 1.4;">&ldquo;{{row.quoteShort}}&rdquo;</p>
+              </div>
+              <div style="padding-top: 2px;">
+                <span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: {{row.statusBg}}; color: {{row.statusFg}};">{{row.statusLabel}}</span>
+              </div>
+              <div style="font-size: 13px; color: {{accent}}; text-decoration: underline; padding-top: 2px;">{{row.outlet}}</div>
+            </div>
+          </sc-for>
+        </div>
+      </sc-if>
+
+    </div>
+  </sc-if>
+
+  <!-- ===================== REPORT VIEW ===================== -->
+  <sc-if value="{{isReportView}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 40px 40px 80px; max-width: 1180px; width: 100%; margin: 0 auto;">
+      <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px;">
+        <button onClick="{{backToResults}}" style="display: flex; align-items: center; gap: 6px; background: none; border: none; cursor: pointer; padding: 0; font-size: 14px; color: {{accent}}; font-weight: 500;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+          Back to results
+        </button>
+        <div style="display: flex; align-items: center; gap: 4px;">
+          <button onClick="{{activeRow.onPrev}}" aria-label="Previous finding" style="display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 999px; border: none; background: none; color: #241F18; opacity: {{activeRow.prevOpacity}}; cursor: {{activeRow.prevCursor}};">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+          </button>
+          <span style="font-size: 13px; color: #6B6255; padding: 0 4px;">Finding {{activeRow.positionLabel}}</span>
+          <button onClick="{{activeRow.onNext}}" aria-label="Next finding" style="display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 999px; border: none; background: none; color: #241F18; cursor: pointer;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>
+          </button>
+        </div>
+      </div>
+
+      <div style="display: grid; grid-template-columns: 1fr 320px; gap: 48px; align-items: start;">
+        <!-- Reading pane -->
+        <div>
+          <h1 style="font-family: 'Source Serif 4', Georgia, serif; font-weight: 700; font-size: 28px; line-height: 1.3; margin: 0 0 10px;">{{activeDoc.title}}</h1>
+          <p style="font-size: 13px; color: #6B6255; margin: 0 0 4px;">{{activeDoc.outlet}} &middot; {{activeDoc.published}}</p>
+          <p style="font-size: 12px; color: #A69C8B; margin: 0 0 28px; word-break: break-all;">{{activeDoc.source}}</p>
+
+          <sc-for list="{{paragraphs}}" as="para" hint-placeholder-count="6">
+            <sc-if value="{{para.hasHighlight}}" hint-placeholder-val="{{false}}">
+              <p style="font-family: 'Source Serif 4', Georgia, serif; font-size: 17px; line-height: 1.75; color: #241F18; margin: 0 0 20px;">{{para.before}}<mark style="background: #FCE9A8; color: #241F18; padding: 1px 2px; border-radius: 2px;">{{para.match}}</mark>{{para.after}}</p>
+            </sc-if>
+            <sc-if value="{{para.plain}}" hint-placeholder-val="{{true}}">
+              <p style="font-family: 'Source Serif 4', Georgia, serif; font-size: 17px; line-height: 1.75; color: #241F18; margin: 0 0 20px;">{{para.text}}</p>
+            </sc-if>
+          </sc-for>
+        </div>
+
+        <!-- Margin note -->
+        <div style="position: sticky; top: 24px; background: #FFFFFF; border: 1px solid #E3DACB; border-radius: 8px; padding: 20px;">
+          <p style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #A69C8B; margin: 0 0 12px;">Triage finding</p>
+          <p style="font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: #6B6255; margin: 0 0 6px;">{{activeRow.indicator}}</p>
+          <p style="font-family: 'Source Serif 4', Georgia, serif; font-size: 16px; line-height: 1.55; margin: 0 0 16px;">{{activeRow.assessment}}</p>
+
+          <div style="display: flex; align-items: center; gap: 6px; font-size: 13px; color: #2F6B4F; margin-bottom: 12px;">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            Quote confirmed in source
+          </div>
+
+          <span style="display: inline-block; padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; background: {{activeRow.statusBg}}; color: {{activeRow.statusFg}}; margin-bottom: 12px;">{{activeRow.statusLabel}}</span>
+
+          <sc-if value="{{activeRow.hasNote}}" hint-placeholder-val="{{false}}">
+            <p style="font-size: 13px; line-height: 1.5; color: #6B6255; margin: 0 0 16px; padding-top: 12px; border-top: 1px solid #EFE9DA;">{{activeRow.note}}</p>
+          </sc-if>
+
+          <div style="padding-top: 16px; border-top: 1px solid #EFE9DA;">
+            <p style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #A69C8B; margin: 0 0 10px;">Your review</p>
+            <textarea rows="3" value="{{activeRow.reviewNote}}" onChange="{{activeRow.onNoteChange}}" placeholder="Add a note for your own review (optional)" style="width: 100%; padding: 8px 10px; font-size: 13px; line-height: 1.5; border: 1px solid #E3DACB; border-radius: 4px; background: #FDFBF6; color: #241F18; resize: vertical; margin-bottom: 12px;"></textarea>
+            <div style="display: flex; gap: 8px;">
+              <button onClick="{{activeRow.onConfirm}}" style="flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 10px; font-size: 13px; font-weight: 600; border-radius: 4px; cursor: pointer; border: 1px solid {{activeRow.confirmBorder}}; background: {{activeRow.confirmBg}}; color: {{activeRow.confirmFg}};">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                Confirm &amp; {{activeRow.nextLabel}}
+              </button>
+              <button onClick="{{activeRow.onDismiss}}" style="flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 10px; font-size: 13px; font-weight: 600; border-radius: 4px; cursor: pointer; border: 1px solid {{activeRow.dismissBorder}}; background: {{activeRow.dismissBg}}; color: {{activeRow.dismissFg}};">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                Dismiss &amp; {{activeRow.nextLabel}}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+</div>
+</x-dc>
+<script data-dc-script data-props='{"accent":{"editor":"color","default":"#2B3A55","options":["#2B3A55","#7A2E2E","#3E5C43","#5B4636"]}}'>
+
+var DEFAULT_INDICATORS = [
+  { name: 'Financial health', description: 'Evidence of funding sources, shortfalls, seizures, or windfalls.' },
+  { name: 'Leadership', description: 'Evidence about leadership changes, structure, or capability.' },
+  { name: 'Violence', description: 'Evidence of attacks, kidnappings, killings, or other violent acts by individuals associated with the group.' },
+  { name: 'Territory', description: 'Evidence of control or controlling presence over towns, cities, or provinces.' },
+  { name: 'External relationships', description: 'Evidence of alliances, partnerships, or rivalries with other actors, including non-state actors, governments, and international organizations.' },
+  { name: 'Internal relationships', description: 'Evidence of internal alliances, factions, or rivalries within the group itself.' }
+];
+
+var DOCS = {
+  swj: {
+    title: 'Mexican Cartel Strategic Note No. 40: South African and Nigerian Meth Labs and Global Expansion',
+    outlet: 'Small Wars Journal',
+    source: 'https://smallwarsjournal.com/2026/09/12/mexican-cartel-strategic-note-no-40-south-african-and-nigerian-meth-labs-and-global-expansion',
+    published: 'Sep 12, 2026',
+    paragraphs: [
+      'Recent incidents have demonstrated increasing expansion of Mexican cartels into Africa. Specific incidents involving clandestine methamphetamine (meth) in South Africa and Nigeria, as well as Kenya and Mozambique have been documented. Both the Cártel Jalisco Nueva Generación (CJNG) and the Sinaloa Cartel (CdS) have been detected in Africa and are believed to be using he region as a base for production as well as trafficking.',
+      '“Several arrests, including Nigeria’s largest-ever meth bust in May, have occurred as Mexico’s Sinaloa and Jalisco New Generation cartels expand their operations under a franchise-style business model. The cartels are accused of funding continental terrorists, armed groups and criminal groups that help them produce and move the drugs…” — African Defense Forum, August 25, 2026',
+      '“…In recent years, Mexican cartels have expanded their meth operations into South Africa. This was underscored in July 2024 when two Mexican nationals were arrested at an industrial-scale meth lab on a farm in Groblersdal, a small town in Limpopo Province. Authorities discovered large quantities of precursor chemicals with an estimated street value of 2 billion rand ($122 million)…”',
+      '“…The Sinaloa cartel has tried to expand its South African operations to neighboring countries. In Mozambique, authorities arrested three people, including two Mexican nationals, in April 2026 at Maputo International Airport. Authorities said the cartel wanted to establish itself in Maputo province.”',
+      '“…on the day of the Limpopo farm swoop, the US Treasury Department announced sanctions against various individuals and entities linked to the Ecuador-based cocaine trafficking network which was operating with the Sinaloa Cartel and CJNG…” — Daily Maverick, August 24, 2026',
+      'Analysis: The most powerful criminal organizations in Mexico, the CJNG (Cártel Jalisco Nueva Generación) and the Sinaloa cartel, have both expanded their operations into Africa. Recent arrests have exposed the transnational nature of this shift, as several Mexican nationals have been arrested across multiple raids.',
+      'Mexican organized crime and its Latin American affiliates are continuing to expand operations transnationally to exploit economic opportunities and state fragility across the globe. As they have developed considerable knowledge of producing and distributing illicit drugs, they can franchise that knowledge into successful enterprise in other countries, notably in Africa and potentially beyond.'
+    ]
+  },
+  nyp: {
+    title: 'Arizona correction officer moonlighting as cartel member busted in ammunition smuggling attempt in Mexico',
+    outlet: 'New York Post',
+    source: 'https://nypost.com/2026/09/12/world-news/arizona-correction-office-busted-in-ammunition-smuggling-attempt-for-cartel-in-mexico',
+    published: 'Sep 12, 2026',
+    paragraphs: [
+      'An American correctional officer moonlighting as a member of a powerful faction of the Sinaloa Cartel was busted in Mexico with more than 5,400 rounds of ammunition, Mexican authorities said.',
+      'The suspect, who was identified as Yanet ‘N’, was stopped by security forces who were conducting surveillance in the municipality of San Luis Rio Colorado near a bridge that connects the state of Sonora with Arizona. The Mexican government said that Yanet ‘N’ served as the logistics operator for the cartel faction and the ammunition cartridges were found under the seat of her Jeep Wrangler.',
+      '“These actions impair the operational capacity of criminal groups and prevent weapons and ammunition from being used to incite violence,” Mexico’s Security Cabinet said in a statement.',
+      'Mexican newspaper Excelsior reported that the woman was carrying an identification card from the Arizona Department of Corrections, Rehabilitation & Reentry identifying her as Yanet Dowden and as a “Level II correctional officer.” Several firearms, including an AK-47, were recovered during the search, the outlet reported.',
+      'Excelsior learned that she is linked to “Los Mayos,” one of the two cartel factions that is under the command of Ismael “Mayito Flaco” Zambada Zicairos, the son of Ismael “El Mayo” Zambada, who co-founded the transnational drug trafficking organization with Joaquín “El Chapo” Guzmán. The other half of the drug cartel, known as “Los Chapitos,” is operated by El Chapo’s two sons, Iván Archivaldo Guzmán Salazar and Jesús Alfredo Guzmán Salazar.',
+      'Mexico has strict gun laws and only one store where civilians can legally purchase firearms. The Mexican government filed a $10 billion lawsuit against US-based gun companies in 2021, claiming that at least 70% of the firearms trafficked into the country came from the US.'
+    ]
+  },
+  pbs: {
+    title: 'Trump list of U.S.-designated ‘foreign terrorist organizations’ in Latin America grows to 21',
+    outlet: 'PBS NewsHour',
+    source: 'https://www.pbs.org/newshour/world/trump-list-of-u-s-designated-foreign-terrorist-organizations-in-latin-america-grows-to-21',
+    published: 'Sep 11, 2026',
+    paragraphs: [
+      'Here’s a look at the 21 Latin American and Caribbean criminal groups labeled as foreign terrorist organizations:',
+      'MEXICO — The main targets: Sinaloa and Jalisco New Generation cartels. The Sinaloa Cartel and the Jalisco New Generation Cartel, named for the states that are their strongholds in northwestern Mexico, are multinational criminal groups and the largest fentanyl traffickers into the U.S.',
+      'The Sinaloa Cartel is Mexico’s oldest criminal organization dating back to the 1970s. It is a criminal conglomerate that moves all sorts of drugs across continents using boats, planes, migrants and cross-border tunnels. It controls the western portion of the U.S.-Mexico border, although the arrest of Ismael “El Mayo” Zambada set off internal jockeying for power and weakened the group.'
+    ]
+  },
+  atlantic: {
+    title: 'Influencers Are the Sinaloa Cartel’s Newest Targets',
+    outlet: 'The Atlantic',
+    source: 'https://www.theatlantic.com/international/2026/08/cartels-mexico-sinaloa-influencers-cesar-gastelum/688253',
+    published: 'Aug 13, 2026',
+    paragraphs: [
+      'Last Tuesday night, I was eating sushi with a Mexican police chief in downtown Culiacán, a city that had momentarily flickered back to life amid a bloody cartel turf war. At the table next to us was a birthday party.',
+      'Among them were three influencers who pulled up to a KFC down the street. They were dressed as food-delivery workers, carrying insulated bags on their backs, joking with one another and livestreaming everything with their phones. César Gastélum, the group’s front man, had become famous for such innocuous pranks. He had more than 700,000 followers on TikTok.',
+      'At about 8 o’clock, Gastélum and his friends were recording themselves waiting for their fried-chicken orders when two men on a motorcycle drove past. “Those guys scare me,” Gastélum said. He then seemed to regain his calm, joking about his skinny jeans in front of the camera when the motorcycle returned. It stopped momentarily in front of the three young men. The driver, wearing a black helmet with a face shield, raised a gun about two feet from Gastélum’s head and fired. The livestream captured the moment of the bullet’s impact and then went dark.',
+      '“Did you see that he was wearing a cowboy hat?” a local journalist who arrived at the scene asked. Cowboy hats have become a symbol of the Mayos faction of the cartel — the implication being that Gastélum, while performing juvenile pranks, had been making a subtle nod to one group’s power.',
+      '…And yet, so far, government action has only deepened the civil war between two Sinaloa-cartel factions, one run by the children and supporters of Joaquín “El Chapo” Guzmán (the Chapitos), and the other run by allies of Ismael “El Mayo” Zambada García (the Mayos). In 2022, there were 476 homicides in Sinaloa. In 2025, it had 1,657. The current Sinaloa turf war has created new categories of victims, far from the foot soldiers and hit men targeted in previous cartel conflicts.'
+    ]
+  }
+};
+
+var DATAPOINTS = [
+  { indicator: 'External relationships', assessment: 'The US Treasury sanctioned an Ecuador-based cocaine trafficking network operating with the Sinaloa Cartel and CJNG, revealing a partnership for cocaine trafficking via go-fast vessels to the US.', quote: 'the US Treasury Department announced sanctions against various individuals and entities linked to the Ecuador-based cocaine trafficking network which was operating with the Sinaloa Cartel and CJNG', verification: 'supported', note: '', docId: 'swj' },
+  { indicator: 'External relationships', assessment: 'Mexican cartels, including Sinaloa, are accused of funding continental terrorists, armed groups and criminal groups in Africa, indicating a franchise-style business partnership model.', quote: 'Several arrests, including Nigeria’s largest-ever meth bust in May, have occurred as Mexico’s Sinaloa and Jalisco New Generation cartels expand their operations under a franchise-style business model. The cartels are accused of funding continental terrorists, armed groups and criminal groups that help them produce and move the drugs', verification: 'overstated', note: 'Quote attributes the funding of terrorists and armed groups to "the cartels" (Sinaloa and CJNG) generally, and calls it an allegation — not a confirmed fact specific to Sinaloa.', docId: 'swj' },
+  { indicator: 'Financial health', assessment: 'Seizure of over 5,400 rounds of ammunition and firearms including an AK-47 impairs the cartel faction’s operational capacity, per Mexican government statement.', quote: 'These actions impair the operational capacity of criminal groups and prevent weapons and ammunition from being used to incite violence', verification: 'supported', note: '', docId: 'nyp' },
+  { indicator: 'Financial health', assessment: 'Cartel-linked meth labs and precursor chemical seizures in Africa represent massive financial value, indicating substantial revenue streams tied to Sinaloa’s operations.', quote: 'Authorities discovered large quantities of precursor chemicals with an estimated street value of 2 billion rand ($122 million)', verification: 'overstated', note: 'The 2 billion rand figure is the value of precursor chemicals seized at a lab tied to Mexican nationals broadly; the quote doesn’t specifically attribute this to Sinaloa, and a seizure is a loss, not revenue.', docId: 'swj' },
+  { indicator: 'Internal relationships', assessment: 'The cartel is internally divided into two distinct factions (Los Mayos and Los Chapitos), each with separate leadership and command structures.', quote: 'The other half of the drug cartel, known as “Los Chapitos,” is operated by El Chapo’s two sons', verification: 'supported', note: '', docId: 'nyp' },
+  { indicator: 'Leadership', assessment: 'The Sinaloa Cartel is described as one of the most powerful criminal organizations in Mexico, indicating organizational capability supporting its transnational expansion.', quote: 'The most powerful criminal organizations in Mexico, the CJNG (Cártel Jalisco Nueva Generación) and the Sinaloa cartel, have both expanded their operations into Africa.', verification: 'supported', note: '', docId: 'swj' },
+  { indicator: 'Leadership', assessment: 'Sinaloa Cartel is described as Mexico’s oldest criminal organization, suggesting an established but now strained leadership history.', quote: 'The Sinaloa Cartel is Mexico’s oldest criminal organization dating back to the 1970s.', verification: 'overstated', note: 'The quote states only the cartel’s founding date; it does not describe leadership history as “now strained” — that inference goes beyond the text.', docId: 'pbs' },
+  { indicator: 'Territory', assessment: 'The Sinaloa Cartel attempted to expand its South African drug operations into neighboring Mozambique, seeking to establish a presence in Maputo province.', quote: 'The Sinaloa cartel has tried to expand its South African operations to neighboring countries. In Mozambique, authorities arrested three people, including two Mexican nationals, in April 2026 at Maputo International Airport.', verification: 'supported', note: '', docId: 'swj' },
+  { indicator: 'Territory', assessment: 'The Sinaloa Cartel has expanded its operations into Africa, using the region as a base for methamphetamine production and trafficking.', quote: 'Both the Cártel Jalisco Nueva Generación (CJNG) and the Sinaloa Cartel (CdS) have been detected in Africa and are believed to be using he region as a base for production as well as trafficking.', verification: 'overstated', note: 'The document hedges with “believed to be” rather than stating this as confirmed fact.', docId: 'swj' },
+  { indicator: 'Violence', assessment: 'Homicides in Sinaloa surged dramatically amid the internal cartel turf war, rising from 476 in 2022 to 1,657 in 2025.', quote: 'In 2022, there were 476 homicides in Sinaloa. In 2025, it had 1,657.', verification: 'supported', note: '', docId: 'atlantic' },
+  { indicator: 'Violence', assessment: 'A prominent TikTok influencer, César Gastélum, was shot and killed by cartel-linked gunmen, illustrating the cartel’s targeting of new victim categories including influencers.', quote: 'The driver, wearing a black helmet with a face shield, raised a gun about two feet from Gastélum’s head and fired.', verification: 'overstated', note: 'The article does not confirm the shooter was cartel-linked; that is implied through cowboy-hat symbolism, not stated as fact.', docId: 'atlantic' }
+];
+
+var REVIEW_COLORS = {
+  confirmed: { bg: '#E3F3E3', fg: '#0ca30c' },
+  dismissed: { bg: '#FBE7E7', fg: '#d03b3b' },
+  unreviewed: { bg: '#F1EADA', fg: '#A69C8B' }
+};
+
+// Stand-in for an LLM-generated roll-up: in the real app this would be produced by
+// summarizing a given indicator's findings on demand. Hand-written here, grounded
+// strictly in the two real findings per indicator, hedged wherever the source finding
+// was itself flagged overstated -- consistent with the rest of the app's honesty rules.
+var INDICATOR_SUMMARIES = {
+  'External relationships': 'The cartel appears to partner with an Ecuador-based cocaine trafficking network sanctioned by the US Treasury alongside CJNG, and is reported -- though not yet confirmed specifically for Sinaloa -- to fund armed groups in Africa under a franchise-style business model.',
+  'Financial health': 'Recent reporting spans both pressure and scale: a Mexican ammunition-smuggling bust described as degrading operational capacity, and a $122 million African precursor-chemical seizure whose direct tie to Sinaloa’s finances remains unconfirmed.',
+  'Internal relationships': 'The cartel remains split into two rival factions, Los Mayos and Los Chapitos, each under separate leadership.',
+  'Leadership': 'Sinaloa is consistently described as one of Mexico’s most powerful and longest-running criminal organizations, though claims that its leadership is now “strained” go beyond what the sourcing confirms.',
+  'Territory': 'Reporting describes an attempted expansion into Mozambique’s Maputo province, alongside broader -- but still tentative -- claims that Sinaloa is using Africa as a production and trafficking base.',
+  'Violence': 'Homicides in Sinaloa state have surged more than threefold amid an internal turf war, a conflict illustrated by high-profile killings such as a TikTok influencer’s shooting -- though direct cartel responsibility for that specific killing hasn’t been confirmed.'
+};
+
+var STATUS_COLORS = {
+  supported: { bg: '#E7F1EA', fg: '#2F6B4F' },
+  overstated: { bg: '#FBF0DC', fg: '#92600F' }
+};
+
+function truncate(s, n) {
+  return s.length > n ? s.slice(0, n).trim() + '…' : s;
+}
+
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this._nextIndicatorId = DEFAULT_INDICATORS.length + 1;
+    this._nextAliasId = 3;
+    this.state = {
+      view: 'search',
+      groupName: 'Sinaloa Cartel',
+      aliasInput: '',
+      aliases: [
+        { id: 1, text: 'Cártel de Sinaloa' },
+        { id: 2, text: 'Federación' }
+      ],
+      indicators: DEFAULT_INDICATORS.map(function (d, i) {
+        return { id: i + 1, name: d.name, description: d.description };
+      }),
+      statusFilter: 'all',
+      indicatorFilter: 'all',
+      activeRowIndex: null,
+      loading: false,
+      showExportToast: false,
+      timeframeMode: 'preset',
+      timeframePreset: 'month',
+      customStart: '',
+      customEnd: '',
+      resultsTab: 'overview',
+      reviewFilter: 'all',
+      reviewState: {},
+      reviewNotes: {}
+    };
+
+    this.updateGroupName = this.updateGroupName.bind(this);
+    this.updateAliasInput = this.updateAliasInput.bind(this);
+    this.addAlias = this.addAlias.bind(this);
+    this.aliasKeyDown = this.aliasKeyDown.bind(this);
+    this.addIndicator = this.addIndicator.bind(this);
+    this.submitSearch = this.submitSearch.bind(this);
+    this.goToSearch = this.goToSearch.bind(this);
+    this.backToResults = this.backToResults.bind(this);
+    this.doExport = this.doExport.bind(this);
+    this.setTimeframeCustom = this.setTimeframeCustom.bind(this);
+    this.updateCustomStart = this.updateCustomStart.bind(this);
+    this.updateCustomEnd = this.updateCustomEnd.bind(this);
+    this.startReviewing = this.startReviewing.bind(this);
+  }
+
+  scrollToTop() {
+    function reset() {
+      try {
+        if (typeof window !== 'undefined' && window.scrollTo) { window.scrollTo(0, 0); }
+        if (typeof document !== 'undefined') {
+          if (document.documentElement) { document.documentElement.scrollTop = 0; }
+          if (document.body) { document.body.scrollTop = 0; }
+          var scroller = document.getElementById('triage-scroll-root');
+          if (scroller) { scroller.scrollTop = 0; }
+        }
+      } catch (e) { /* no-op if the runtime restricts DOM access */ }
+    }
+    reset();
+    if (typeof requestAnimationFrame === 'function') { requestAnimationFrame(reset); }
+    if (typeof setTimeout === 'function') { setTimeout(reset, 0); setTimeout(reset, 60); }
+  }
+
+  updateGroupName(e) { this.setState({ groupName: e.target.value }); }
+  updateAliasInput(e) { this.setState({ aliasInput: e.target.value }); }
+
+  addAlias() {
+    var text = this.state.aliasInput.trim();
+    if (!text) return;
+    var id = this._nextAliasId++;
+    this.setState({ aliases: this.state.aliases.concat([{ id: id, text: text }]), aliasInput: '' });
+  }
+
+  aliasKeyDown(e) {
+    if (e.key === 'Enter') { e.preventDefault(); this.addAlias(); }
+  }
+
+  removeAlias(id) {
+    this.setState({ aliases: this.state.aliases.filter(function (a) { return a.id !== id; }) });
+  }
+
+  addIndicator() {
+    var id = this._nextIndicatorId++;
+    this.setState({ indicators: this.state.indicators.concat([{ id: id, name: '', description: '' }]) });
+  }
+
+  removeIndicator(id) {
+    this.setState({ indicators: this.state.indicators.filter(function (i) { return i.id !== id; }) });
+  }
+
+  updateIndicatorField(id, field, value) {
+    this.setState({
+      indicators: this.state.indicators.map(function (i) {
+        if (i.id !== id) return i;
+        var next = Object.assign({}, i);
+        next[field] = value;
+        return next;
+      })
+    });
+  }
+
+  setTimeframePreset(v) { this.setState({ timeframeMode: 'preset', timeframePreset: v }); }
+  setTimeframeCustom() { this.setState({ timeframeMode: 'custom' }); }
+  updateCustomStart(e) { this.setState({ customStart: e.target.value }); }
+  updateCustomEnd(e) { this.setState({ customEnd: e.target.value }); }
+
+  isTimeframeValid() {
+    var state = this.state;
+    if (state.timeframeMode === 'preset') return true;
+    return !!(state.customStart && state.customEnd && state.customStart <= state.customEnd);
+  }
+
+  submitSearch() {
+    var self = this;
+    if (!this.isTimeframeValid()) return;
+    this.setState({ loading: true });
+    setTimeout(function () {
+      self.setState({ loading: false, view: 'results', resultsTab: 'overview' });
+      self.scrollToTop();
+    }, 650);
+  }
+
+  setResultsTab(tab) { this.setState({ resultsTab: tab }); this.scrollToTop(); }
+
+  goToFindingsFor(indicator) {
+    this.setState({ resultsTab: 'findings', indicatorFilter: indicator });
+    this.scrollToTop();
+  }
+
+  setReviewFilter(v) { this.setState({ reviewFilter: v }); }
+
+  getFilteredIndices() {
+    var state = this.state;
+    var indices = [];
+    for (var i = 0; i < DATAPOINTS.length; i++) {
+      var d = DATAPOINTS[i];
+      if (state.statusFilter !== 'all' && d.verification !== state.statusFilter) continue;
+      if (state.indicatorFilter !== 'all' && d.indicator !== state.indicatorFilter) continue;
+      var reviewStatus = state.reviewState[i] || 'unreviewed';
+      if (state.reviewFilter !== 'all' && reviewStatus !== state.reviewFilter) continue;
+      indices.push(i);
+    }
+    return indices;
+  }
+
+  nextIndexAfter(index) {
+    var indices = this.getFilteredIndices();
+    var pos = indices.indexOf(index);
+    return (pos !== -1 && pos < indices.length - 1) ? indices[pos + 1] : null;
+  }
+
+  prevIndexBefore(index) {
+    var indices = this.getFilteredIndices();
+    var pos = indices.indexOf(index);
+    return (pos > 0) ? indices[pos - 1] : null;
+  }
+
+  markAndAdvance(index, status) {
+    var nextIndex = this.nextIndexAfter(index);
+    var nextReview = Object.assign({}, this.state.reviewState);
+    nextReview[index] = status;
+    if (nextIndex != null) {
+      this.setState({ reviewState: nextReview, activeRowIndex: nextIndex });
+    } else {
+      this.setState({ reviewState: nextReview, view: 'results' });
+    }
+    this.scrollToTop();
+  }
+
+  goToNext(index) {
+    var nextIndex = this.nextIndexAfter(index);
+    if (nextIndex != null) {
+      this.setState({ activeRowIndex: nextIndex });
+    } else {
+      this.setState({ view: 'results' });
+    }
+    this.scrollToTop();
+  }
+
+  goToPrev(index) {
+    var prevIndex = this.prevIndexBefore(index);
+    if (prevIndex != null) {
+      this.setState({ activeRowIndex: prevIndex });
+      this.scrollToTop();
+    }
+  }
+
+  startReviewing() {
+    var reviewState = this.state.reviewState;
+    var firstUnreviewed = -1;
+    for (var i = 0; i < DATAPOINTS.length; i++) {
+      if (!reviewState[i]) { firstUnreviewed = i; break; }
+    }
+    this.setState({
+      statusFilter: 'all',
+      indicatorFilter: 'all',
+      reviewFilter: 'all',
+      view: 'report',
+      activeRowIndex: firstUnreviewed !== -1 ? firstUnreviewed : 0
+    });
+    this.scrollToTop();
+  }
+
+  updateReviewNote(index, value) {
+    var next = Object.assign({}, this.state.reviewNotes);
+    next[index] = value;
+    this.setState({ reviewNotes: next });
+  }
+
+  goToSearch() { this.setState({ view: 'search', activeRowIndex: null }); this.scrollToTop(); }
+  backToResults() { this.setState({ view: 'results' }); this.scrollToTop(); }
+
+  openReport(index) { this.setState({ view: 'report', activeRowIndex: index }); this.scrollToTop(); }
+
+  setStatusFilter(v) { this.setState({ statusFilter: v }); }
+  setIndicatorFilter(v) { this.setState({ indicatorFilter: v }); }
+
+  doExport() {
+    var self = this;
+    this.setState({ showExportToast: true });
+    setTimeout(function () { self.setState({ showExportToast: false }); }, 2400);
+  }
+
+  renderVals() {
+    var self = this;
+    var state = this.state;
+
+    var aliases = state.aliases.map(function (a) {
+      return { text: a.text, onRemove: function () { self.removeAlias(a.id); } };
+    });
+
+    var indicators = state.indicators.map(function (ind) {
+      return {
+        name: ind.name,
+        description: ind.description,
+        onNameChange: function (e) { self.updateIndicatorField(ind.id, 'name', e.target.value); },
+        onDescChange: function (e) { self.updateIndicatorField(ind.id, 'description', e.target.value); },
+        onRemove: function () { self.removeIndicator(ind.id); }
+      };
+    });
+
+    function reviewStatusOf(index) { return state.reviewState[index] || 'unreviewed'; }
+
+    var filteredIndices = this.getFilteredIndices();
+
+    var filteredRows = filteredIndices.map(function (realIndex) {
+      var row = DATAPOINTS[realIndex];
+      var colors = STATUS_COLORS[row.verification];
+      var reviewStatus = reviewStatusOf(realIndex);
+      var reviewColors = REVIEW_COLORS[reviewStatus];
+      return {
+        indicator: row.indicator,
+        assessment: row.assessment,
+        quoteShort: truncate(row.quote, 110),
+        statusLabel: row.verification.charAt(0).toUpperCase() + row.verification.slice(1),
+        statusBg: colors.bg,
+        statusFg: colors.fg,
+        outlet: DOCS[row.docId].outlet,
+        reviewDotColor: reviewColors.fg,
+        onOpen: function () { self.openReport(realIndex); }
+      };
+    });
+
+    var supportedCount = DATAPOINTS.filter(function (d) { return d.verification === 'supported'; }).length;
+    var overstatedCount = DATAPOINTS.filter(function (d) { return d.verification === 'overstated'; }).length;
+
+    function statusChip(value, label, count) {
+      var active = state.statusFilter === value;
+      return {
+        label: label + ' (' + count + ')',
+        onClick: function () { self.setStatusFilter(value); },
+        bg: active ? '#241F18' : '#FFFFFF',
+        fg: active ? '#FDFBF6' : '#241F18',
+        borderColor: active ? '#241F18' : '#D9CFBC'
+      };
+    }
+    var statusChips = [
+      statusChip('all', 'All', DATAPOINTS.length),
+      statusChip('supported', 'Supported', supportedCount),
+      statusChip('overstated', 'Overstated', overstatedCount)
+    ];
+
+    var uniqueIndicators = [];
+    DATAPOINTS.forEach(function (d) { if (uniqueIndicators.indexOf(d.indicator) === -1) uniqueIndicators.push(d.indicator); });
+
+    function indicatorChip(value, label) {
+      var active = state.indicatorFilter === value;
+      return {
+        label: label,
+        onClick: function () { self.setIndicatorFilter(value); },
+        bg: active ? '#F1EADA' : '#FFFFFF',
+        fg: active ? '#241F18' : '#6B6255',
+        weight: active ? '600' : '400'
+      };
+    }
+    var indicatorChips = [indicatorChip('all', 'All indicators')].concat(
+      uniqueIndicators.map(function (name) { return indicatorChip(name, name); })
+    );
+
+    // --- review-status filter chips (Findings tab) ---
+    var reviewCounts = { all: DATAPOINTS.length, unreviewed: 0, confirmed: 0, dismissed: 0 };
+    DATAPOINTS.forEach(function (d, i) { reviewCounts[reviewStatusOf(i)]++; });
+    function reviewChip(value, label) {
+      var active = state.reviewFilter === value;
+      return {
+        label: label + ' (' + reviewCounts[value] + ')',
+        onClick: function () { self.setReviewFilter(value); },
+        bg: active ? '#241F18' : '#FFFFFF',
+        fg: active ? '#FDFBF6' : '#241F18',
+        borderColor: active ? '#241F18' : '#D9CFBC'
+      };
+    }
+    var reviewChips = [
+      reviewChip('all', 'All'),
+      reviewChip('unreviewed', 'Unreviewed'),
+      reviewChip('confirmed', 'Confirmed'),
+      reviewChip('dismissed', 'Dismissed')
+    ];
+
+    // --- results tab bar ---
+    var TABS = [
+      { key: 'overview', label: 'Overview' },
+      { key: 'findings', label: 'Findings' }
+    ];
+    var resultsTabs = TABS.map(function (t) {
+      var active = state.resultsTab === t.key;
+      return {
+        label: t.label,
+        onClick: function () { self.setResultsTab(t.key); },
+        bg: active ? self.props.accent || '#2B3A55' : 'transparent',
+        fg: active ? '#FFFFFF' : '#6B6255'
+      };
+    });
+
+    // --- overview: per-indicator summary cards ---
+    var indicatorSummaries = uniqueIndicators.map(function (name) {
+      var rows = DATAPOINTS.filter(function (d) { return d.indicator === name; });
+      var indices = rows.map(function (d) { return DATAPOINTS.indexOf(d); });
+      var supported = rows.filter(function (d) { return d.verification === 'supported'; }).length;
+      var overstated = rows.length - supported;
+      var reviewed = indices.filter(function (i) { return reviewStatusOf(i) !== 'unreviewed'; }).length;
+      return {
+        name: name,
+        summary: INDICATOR_SUMMARIES[name] || '',
+        count: rows.length,
+        supported: supported,
+        overstated: overstated,
+        reviewedLabel: reviewed + ' of ' + rows.length + ' reviewed',
+        onClick: function () { self.goToFindingsFor(name); }
+      };
+    });
+
+    // --- overview: at-a-glance stats across all findings ---
+    var reviewedTotal = DATAPOINTS.filter(function (d, i) { return reviewStatusOf(i) !== 'unreviewed'; }).length;
+    var DOC_IDS = Object.keys(DOCS);
+    var outletNames = [];
+    DOC_IDS.forEach(function (id) { if (outletNames.indexOf(DOCS[id].outlet) === -1) outletNames.push(DOCS[id].outlet); });
+    var overviewStats = [
+      { label: 'Findings', value: String(DATAPOINTS.length) },
+      { label: 'Verification', value: supportedCount + ' supported · ' + overstatedCount + ' overstated' },
+      { label: 'Your review', value: reviewedTotal + ' of ' + DATAPOINTS.length + ' reviewed' },
+      { label: 'Sources', value: DOC_IDS.length + ' reports · ' + outletNames.length + ' outlets' }
+    ];
+
+    // --- overview: the reports these findings were drawn from ---
+    var sourceSummaries = DOC_IDS.map(function (id) {
+      var doc = DOCS[id];
+      var indices = [];
+      DATAPOINTS.forEach(function (d, i) { if (d.docId === id) indices.push(i); });
+      return {
+        outlet: doc.outlet,
+        title: doc.title,
+        published: doc.published,
+        countLabel: indices.length + (indices.length === 1 ? ' finding' : ' findings'),
+        onClick: function () { self.openReport(indices[0]); }
+      };
+    }).sort(function (a, b) { return new Date(b.published) - new Date(a.published); });
+
+    var TIMEFRAME_PRESETS = [
+      { value: 'week', label: 'Past week' },
+      { value: 'month', label: 'Past month' },
+      { value: 'year', label: 'Past year' },
+      { value: 'all', label: 'All time' }
+    ];
+    var timeframeChips = TIMEFRAME_PRESETS.map(function (preset) {
+      var active = state.timeframeMode === 'preset' && state.timeframePreset === preset.value;
+      return {
+        label: preset.label,
+        onClick: function () { self.setTimeframePreset(preset.value); },
+        bg: active ? '#241F18' : '#FFFFFF',
+        fg: active ? '#FDFBF6' : '#241F18',
+        borderColor: active ? '#241F18' : '#D9CFBC'
+      };
+    });
+    var isCustomMode = state.timeframeMode === 'custom';
+    var showCustomWarning = isCustomMode && !(state.customStart && state.customEnd);
+    var timeframeValid = this.isTimeframeValid();
+
+    function formatDate(iso) {
+      var d = new Date(iso + 'T00:00:00');
+      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+    var timeframeLabel;
+    if (state.timeframeMode === 'preset') {
+      timeframeLabel = TIMEFRAME_PRESETS.filter(function (p) { return p.value === state.timeframePreset; })[0].label;
+    } else if (state.customStart && state.customEnd) {
+      timeframeLabel = formatDate(state.customStart) + ' – ' + formatDate(state.customEnd);
+    } else {
+      timeframeLabel = 'No timeframe selected';
+    }
+
+    var activeIdx = state.activeRowIndex != null ? state.activeRowIndex : 0;
+    var activeDp = DATAPOINTS[activeIdx];
+    var activeDoc = DOCS[activeDp.docId];
+    var activeColors = STATUS_COLORS[activeDp.verification];
+    var activeReviewStatus = reviewStatusOf(activeIdx);
+    var activeReviewColors = REVIEW_COLORS[activeReviewStatus];
+
+    var paragraphs = activeDoc.paragraphs.map(function (p) {
+      var i = p.indexOf(activeDp.quote);
+      if (i === -1) return { hasHighlight: false, plain: true, text: p };
+      return {
+        hasHighlight: true,
+        plain: false,
+        before: p.slice(0, i),
+        match: p.slice(i, i + activeDp.quote.length),
+        after: p.slice(i + activeDp.quote.length)
+      };
+    });
+
+    return {
+      accent: this.props.accent || '#2B3A55',
+      showBackLink: state.view !== 'search',
+      isSearchView: state.view === 'search',
+      isResultsView: state.view === 'results',
+      isReportView: state.view === 'report',
+      groupName: state.groupName,
+      aliasInput: state.aliasInput,
+      aliases: aliases,
+      updateGroupName: this.updateGroupName,
+      updateAliasInput: this.updateAliasInput,
+      addAlias: this.addAlias,
+      aliasKeyDown: this.aliasKeyDown,
+      indicators: indicators,
+      addIndicator: this.addIndicator,
+      timeframeChips: timeframeChips,
+      isCustomMode: isCustomMode,
+      customChipBg: isCustomMode ? '#241F18' : '#FFFFFF',
+      customChipFg: isCustomMode ? '#FDFBF6' : '#241F18',
+      customChipBorderColor: isCustomMode ? '#241F18' : '#D9CFBC',
+      customStart: state.customStart,
+      customEnd: state.customEnd,
+      setTimeframeCustom: this.setTimeframeCustom,
+      updateCustomStart: this.updateCustomStart,
+      updateCustomEnd: this.updateCustomEnd,
+      showCustomWarning: showCustomWarning,
+      timeframeLabel: timeframeLabel,
+      submitDisabled: !timeframeValid,
+      submitCursor: timeframeValid ? 'pointer' : 'not-allowed',
+      submitOpacity: timeframeValid ? '1' : '0.5',
+      loading: state.loading,
+      submitSearch: this.submitSearch,
+      goToSearch: this.goToSearch,
+      backToResults: this.backToResults,
+      doExport: this.doExport,
+      showExportToast: state.showExportToast,
+      statusChips: statusChips,
+      indicatorChips: indicatorChips,
+      reviewChips: reviewChips,
+      filteredRows: filteredRows,
+      visibleCount: filteredRows.length,
+      resultsTabs: resultsTabs,
+      isOverviewTab: state.resultsTab === 'overview',
+      isFindingsTab: state.resultsTab === 'findings',
+      indicatorSummaries: indicatorSummaries,
+      overviewStats: overviewStats,
+      sourceSummaries: sourceSummaries,
+      startReviewing: this.startReviewing,
+      activeDoc: activeDoc,
+      activeRow: {
+        indicator: activeDp.indicator,
+        assessment: activeDp.assessment,
+        statusLabel: activeDp.verification.charAt(0).toUpperCase() + activeDp.verification.slice(1),
+        statusBg: activeColors.bg,
+        statusFg: activeColors.fg,
+        hasNote: !!activeDp.note,
+        note: activeDp.note,
+        positionLabel: (function () {
+          var pos = filteredIndices.indexOf(activeIdx);
+          return pos !== -1 ? (pos + 1) + ' of ' + filteredIndices.length : '1 of 1';
+        })(),
+        nextLabel: this.nextIndexAfter(activeIdx) != null ? 'next' : 'finish',
+        hasPrev: this.prevIndexBefore(activeIdx) != null,
+        prevOpacity: this.prevIndexBefore(activeIdx) != null ? '1' : '0.4',
+        prevCursor: this.prevIndexBefore(activeIdx) != null ? 'pointer' : 'default',
+        reviewStatus: activeReviewStatus,
+        reviewLabel: activeReviewStatus.charAt(0).toUpperCase() + activeReviewStatus.slice(1),
+        reviewBg: activeReviewColors.bg,
+        reviewFg: activeReviewColors.fg,
+        isConfirmed: activeReviewStatus === 'confirmed',
+        isDismissed: activeReviewStatus === 'dismissed',
+        confirmBg: activeReviewStatus === 'confirmed' ? REVIEW_COLORS.confirmed.bg : '#FFFFFF',
+        confirmFg: activeReviewStatus === 'confirmed' ? REVIEW_COLORS.confirmed.fg : '#6B6255',
+        confirmBorder: activeReviewStatus === 'confirmed' ? REVIEW_COLORS.confirmed.fg : '#D9CFBC',
+        dismissBg: activeReviewStatus === 'dismissed' ? REVIEW_COLORS.dismissed.bg : '#FFFFFF',
+        dismissFg: activeReviewStatus === 'dismissed' ? REVIEW_COLORS.dismissed.fg : '#6B6255',
+        dismissBorder: activeReviewStatus === 'dismissed' ? REVIEW_COLORS.dismissed.fg : '#D9CFBC',
+        reviewNote: state.reviewNotes[activeIdx] || '',
+        onConfirm: function () { self.markAndAdvance(activeIdx, 'confirmed'); },
+        onDismiss: function () { self.markAndAdvance(activeIdx, 'dismissed'); },
+        onPrev: function () { self.goToPrev(activeIdx); },
+        onNext: function () { self.goToNext(activeIdx); },
+        onNoteChange: function (e) { self.updateReviewNote(activeIdx, e.target.value); }
+      },
+      paragraphs: paragraphs
+    };
+  }
+}
+</script>
+</body>
+</html>

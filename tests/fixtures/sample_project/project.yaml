@@ -1,0 +1,18 @@
+name: "Test Project"
+description: "Fixture project for offline pipeline tests."
+
+entities:
+  - name: "Group Alpha"
+    aliases: ["Alpha Front"]
+  - name: "Group Beta"
+    aliases: []
+
+indicators:
+  - name: "financial_health"
+    description: "Evidence of funding sources, shortfalls, seizures, or windfalls."
+  - name: "leadership"
+    description: "Evidence about leadership changes, structure, or capability."
+
+model:
+  name: "claude-sonnet-5"
+  base_max_tokens: 4096
