@@ -13,6 +13,7 @@ triage.ingestion.tavily_search already use for the CLI).
 from __future__ import annotations
 
 import io
+import tempfile
 import zipfile
 from pathlib import Path
 from urllib.parse import urlparse
@@ -105,6 +106,65 @@ def create_app(projects_root: Path) -> Flask:
             abort(404)
         return jsonify(job)
 
+    # --- tracked entities (sidebar) ------------------------------------------------
+
+    @app.get("/api/projects")
+    def api_projects():
+        """Lists every tracked entity for the sidebar -- reopening one costs no LLM
+        calls, it's just reading that entity's existing database."""
+        entries = []
+        for entry in sorted(p for p in projects_root.iterdir() if p.is_dir()):
+            config_path, _, db_path = project_paths(entry)
+            if not config_path.exists():
+                continue
+            config = load_project_config(config_path)
+            entity = config.entities[0]
+            with TriageStore(db_path) as store:
+                counts = store.summary_counts()
+                runs = store.list_search_runs(entity_name=entity.name)
+            last_run = runs[0] if runs else None
+            entries.append({
+                "slug": entry.name,
+                "name": entity.name,
+                "aliases": entity.aliases,
+                "indicators": [prettify_indicator_name(i.name) for i in config.indicators],
+                "last_searched_at": last_run["completed_at"] if last_run else None,
+                "last_search_status": last_run["status"] if last_run else None,
+                "run_count": len(runs),
+                "datapoints_total": counts["datapoints_total"],
+            })
+        entries.sort(key=lambda p: p["last_searched_at"] or "", reverse=True)
+        return jsonify({"projects": entries})
+
+    @app.get("/api/projects/<slug>/runs")
+    def api_project_runs(slug):
+        project_dir = _project_dir(slug)
+        config_path, _, db_path = project_paths(project_dir)
+        config = load_project_config(config_path)
+        entity = config.entities[0]
+        with TriageStore(db_path) as store:
+            rows = store.list_search_runs(entity_name=entity.name)
+        runs = [
+            {
+                "id": r["id"],
+                "time_range": r["time_range"],
+                "start_date": r["start_date"],
+                "end_date": r["end_date"],
+                "indicator_names": [
+                    prettify_indicator_name(n) for n in (r["indicator_names"] or "").split(",") if n
+                ],
+                "fetched_count": r["fetched_count"],
+                "written_count": r["written_count"],
+                "skipped_empty_count": r["skipped_empty_count"],
+                "status": r["status"],
+                "error_message": r["error_message"],
+                "started_at": r["started_at"],
+                "completed_at": r["completed_at"],
+            }
+            for r in rows
+        ]
+        return jsonify({"runs": runs})
+
     # --- overview ------------------------------------------------------------------
 
     @app.get("/api/projects/<slug>/overview")
@@ -157,6 +217,25 @@ def create_app(projects_root: Path) -> Flask:
 
     # --- findings --------------------------------------------------------------------
 
+    DEFAULT_PAGE_SIZE = 50
+
+    def _finding_dict(r) -> dict:
+        return {
+            "id": r["id"],
+            "document_id": r["document_id"],
+            "indicator": prettify_indicator_name(r["indicator_name"]),
+            "indicator_slug": r["indicator_name"],
+            "assessment": r["assessment"],
+            "evidence_quote": r["evidence_quote"],
+            "grounding_status": r["grounding_status"],
+            "verification_status": r["verification_status"],
+            "verification_note": r["verification_note"],
+            "review_status": r["review_status"],
+            "review_note": r["review_note"],
+            "review_source": r["review_source"],
+            "filename": r["filename"],
+        }
+
     @app.get("/api/projects/<slug>/findings")
     def api_findings(slug):
         project_dir = _project_dir(slug)
@@ -167,29 +246,25 @@ def create_app(projects_root: Path) -> Flask:
         indicator = request.args.get("indicator") or None
         verification = request.args.get("verification") or None
         review = request.args.get("review") or None
+        sort = request.args.get("sort") or "default"
+        page = max(1, request.args.get("page", 1, type=int))
+        page_size = max(1, request.args.get("page_size", DEFAULT_PAGE_SIZE, type=int))
 
         with TriageStore(db_path) as store:
-            rows = store.datapoints_with_review(entity=entity.name, indicator=indicator, review_status=review)
-            if verification:
-                rows = [r for r in rows if r["verification_status"] == verification]
-            findings = [
-                {
-                    "id": r["id"],
-                    "document_id": r["document_id"],
-                    "indicator": prettify_indicator_name(r["indicator_name"]),
-                    "indicator_slug": r["indicator_name"],
-                    "assessment": r["assessment"],
-                    "evidence_quote": r["evidence_quote"],
-                    "grounding_status": r["grounding_status"],
-                    "verification_status": r["verification_status"],
-                    "verification_note": r["verification_note"],
-                    "review_status": r["review_status"],
-                    "review_note": r["review_note"],
-                    "filename": r["filename"],
-                }
-                for r in rows
-            ]
-        return jsonify({"findings": findings})
+            filter_kwargs = dict(
+                entity=entity.name, indicator=indicator, review_status=review, verification_status=verification,
+            )
+            total = store.count_datapoints_with_review(**filter_kwargs)
+            rows = store.datapoints_with_review(
+                **filter_kwargs, sort=sort, limit=page_size, offset=(page - 1) * page_size,
+            )
+            findings = [_finding_dict(r) for r in rows]
+        return jsonify({
+            "findings": findings,
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+        })
 
     @app.post("/api/projects/<slug>/findings/<int:datapoint_id>/review")
     def api_set_review(slug, datapoint_id):
@@ -201,8 +276,56 @@ def create_app(projects_root: Path) -> Flask:
         if status not in ("unreviewed", "confirmed", "dismissed"):
             return jsonify({"error": "status must be unreviewed, confirmed, or dismissed."}), 400
         with TriageStore(db_path) as store:
-            store.set_review(datapoint_id, status, note)
+            store.set_review(datapoint_id, status, note, source="human")
         return jsonify({"ok": True})
+
+    @app.post("/api/projects/<slug>/findings/bulk-review")
+    def api_bulk_set_review(slug):
+        project_dir = _project_dir(slug)
+        _, _, db_path = project_paths(project_dir)
+        body = request.get_json(force=True) or {}
+        ids = [int(i) for i in body.get("ids", [])]
+        status = body.get("status", "unreviewed")
+        note = body.get("note", "")
+        if status not in ("unreviewed", "confirmed", "dismissed"):
+            return jsonify({"error": "status must be unreviewed, confirmed, or dismissed."}), 400
+        if not ids:
+            return jsonify({"error": "ids must be a non-empty list."}), 400
+        with TriageStore(db_path) as store:
+            for datapoint_id in ids:
+                store.set_review(datapoint_id, status, note, source="human")
+        return jsonify({"ok": True, "count": len(ids)})
+
+    # --- confidence-based auto-triage --------------------------------------------------
+
+    @app.get("/api/projects/<slug>/findings/auto-triage")
+    def api_auto_triage_preview(slug):
+        """Read-only count of datapoints eligible for auto-triage right now, so the
+        UI can show 'Auto-confirm N high-confidence findings' before the analyst
+        commits to it."""
+        project_dir = _project_dir(slug)
+        config_path, _, db_path = project_paths(project_dir)
+        config = load_project_config(config_path)
+        entity = config.entities[0]
+        with TriageStore(db_path) as store:
+            count = len(store.auto_triage_candidates(entity=entity.name))
+        return jsonify({"count": count})
+
+    @app.post("/api/projects/<slug>/findings/auto-triage")
+    def api_auto_triage_apply(slug):
+        """Marks every currently-eligible, still-unreviewed high-confidence finding
+        (exact grounding match + supported verification) confirmed with
+        review_source='auto_rule' -- an explicit action the analyst triggers, never
+        something a pipeline run applies on its own. Never touches a finding a human
+        has already reviewed; opening any resulting row and confirming/dismissing it
+        by hand overwrites review_source back to 'human'."""
+        project_dir = _project_dir(slug)
+        config_path, _, db_path = project_paths(project_dir)
+        config = load_project_config(config_path)
+        entity = config.entities[0]
+        with TriageStore(db_path) as store:
+            count = store.apply_auto_triage(entity=entity.name)
+        return jsonify({"ok": True, "count": count})
 
     # --- documents (for the report reader) -----------------------------------------
 
@@ -253,16 +376,21 @@ def create_app(projects_root: Path) -> Flask:
 
     @app.get("/api/projects/<slug>/export")
     def api_export(slug):
+        # Downloads only -- a web page can't point the analyst at a folder on disk,
+        # so there's no reason to also leave a persistent, silently-overwritten copy
+        # in the project directory. The CLI's `triage export` is the deliberately
+        # disk-writing counterpart for technical/scripted use.
         project_dir = _project_dir(slug)
         _, _, db_path = project_paths(project_dir)
-        out_dir = project_dir / "exports"
-        with TriageStore(db_path) as store:
-            export_all(store, out_dir)
 
         buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-            for name in ("datapoints.csv", "relevance_summary.csv", "relevance_entities.csv"):
-                zf.write(out_dir / name, arcname=name)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            out_dir = Path(tmp_dir)
+            with TriageStore(db_path) as store:
+                export_all(store, out_dir)
+            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+                for name in ("datapoints.csv", "relevance_summary.csv", "relevance_entities.csv"):
+                    zf.write(out_dir / name, arcname=name)
         buffer.seek(0)
         return send_file(
             buffer, mimetype="application/zip", as_attachment=True,

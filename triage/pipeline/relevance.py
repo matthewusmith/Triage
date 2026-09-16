@@ -1,13 +1,28 @@
-"""Pass 0: relevance triage, plus the deterministic entity-name/alias cross-check."""
+"""Pass 0: relevance triage, plus the deterministic entity-name/alias scan.
+
+The scan (triage.entity_scan.scan_for_entities) now does double duty. It still
+produces entity_scan_hits for the scan_llm_disagreement cross-check stored alongside
+every LLM-judged verdict, unchanged. But it also runs *before* the LLM call, and when
+it finds zero matches for every tracked entity/alias, the document is routed to a
+cheap fast-path verdict instead of an LLM call (see run_relevance_pass). This is a
+routing decision, not a hard skip: the fast-path result is a normal, visible,
+overridable relevance_verdicts row (verdict_source='scan_fastpath') that `--force`
+reprocesses through the full LLM path like any other document -- never a silent drop,
+per PRODUCT.md's "never hide a flagged finding" principle. It is deliberately
+conservative: it only skips the call when literally none of an entity's own
+name/aliases occur anywhere in the text, which is the one case a keyword scan is
+least likely to be wrong about a paraphrase/context-only LLM catch would have added.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Callable
 
 from triage.config import ProjectConfig
 from triage.db.store import TriageStore
-from triage.entity_scan import scan_for_entities
-from triage.ingestion.loader import load_one
+from triage.entity_scan import EntityScanHit, scan_for_entities
+from triage.ingestion.loader import Document, load_one
 from triage.llm.client import LLMCallFailure, request_with_retries
 from triage.llm.prompts import (
     build_relevance_system_prompt,
@@ -15,7 +30,8 @@ from triage.llm.prompts import (
     build_relevance_user_message,
 )
 from triage.pipeline import RunSummary
-from triage.schema import relevance_result_parser
+from triage.pipeline.concurrency import run_concurrent
+from triage.schema import RelevanceResult, relevance_result_parser
 
 
 def run_relevance_pass(
@@ -25,6 +41,8 @@ def run_relevance_pass(
     *,
     limit: int | None = None,
     force: bool = False,
+    max_concurrency: int | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> RunSummary:
     summary = RunSummary()
 
@@ -41,38 +59,72 @@ def run_relevance_pass(
     system = build_relevance_system_prompt(config)
     tool = build_relevance_tool(config)
     parse = relevance_result_parser(config.entity_names(), config.indicator_names())
+    max_workers = max_concurrency if max_concurrency is not None else config.model.max_concurrency
 
+    total = len(rows)
+    done = 0
+
+    def _tick() -> None:
+        nonlocal done
+        done += 1
+        if progress:
+            progress(done, total)
+
+    # Route each document before any LLM call is scheduled: a zero-match scan skips
+    # straight to a fast-path verdict (on this, the main, thread); everything else
+    # becomes a pool item.
+    pool_items: list[tuple[dict, Document, dict[str, EntityScanHit]]] = []
     for row in rows:
         doc = load_one(Path(row["filepath"]))
         if doc.ingestion_status != "ok":
-            continue
-
-        messages = [{"role": "user", "content": build_relevance_user_message(doc)}]
-        try:
-            result, usage = request_with_retries(
-                client,
-                model=config.model.name,
-                system=system,
-                messages=messages,
-                tool=tool,
-                parse=parse,
-                label=f"relevance:{doc.filename}",
-                base_max_tokens=config.model.base_max_tokens,
-            )
-        except LLMCallFailure as exc:
-            summary.failed += 1
-            summary.errors.append(f"{doc.filename}: {exc}")
+            _tick()
             continue
 
         scan_hits = scan_for_entities(doc.text, config)
+        if not any(hit.found for hit in scan_hits.values()):
+            store.insert_relevance_verdict_fastpath(
+                row["id"], scan_hits, project_config_hash=config.config_hash()
+            )
+            summary.processed += 1
+            _tick()
+            continue
+
+        pool_items.append((row, doc, scan_hits))
+
+    def worker(item: tuple[dict, Document, dict[str, EntityScanHit]]):
+        _row, doc, _scan_hits = item
+        messages = [{"role": "user", "content": build_relevance_user_message(doc)}]
+        return request_with_retries(
+            client,
+            model=config.model.name,
+            system=system,
+            messages=messages,
+            tool=tool,
+            parse=parse,
+            label=f"relevance:{doc.filename}",
+            base_max_tokens=config.model.base_max_tokens,
+        )
+
+    def on_result(item: tuple[dict, Document, dict[str, EntityScanHit]], result: tuple[RelevanceResult, object]) -> None:
+        row, _doc, scan_hits = item
+        parsed, usage = result
         store.insert_relevance_verdict(
             row["id"],
-            result,
+            parsed,
             model_version=config.model.name,
             project_config_hash=config.config_hash(),
             entity_scan_hits=scan_hits,
         )
         store.log_llm_call(row["id"], "relevance", usage)
         summary.processed += 1
+        _tick()
+
+    def on_failure(item: tuple[dict, Document, dict[str, EntityScanHit]], exc: LLMCallFailure) -> None:
+        _row, doc, _scan_hits = item
+        summary.failed += 1
+        summary.errors.append(f"{doc.filename}: {exc}")
+        _tick()
+
+    run_concurrent(pool_items, worker, max_workers=max_workers, on_result=on_result, on_failure=on_failure)
 
     return summary

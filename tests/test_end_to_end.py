@@ -30,12 +30,12 @@ def test_full_pipeline_catches_both_failure_modes(tmp_path):
 
     # Processing order is alphabetical by filename:
     #   irrelevant_doc.txt, mixed_findings_doc.txt, relevant_doc.txt
+    # irrelevant_doc.txt mentions neither tracked entity anywhere in its text, so the
+    # deterministic pre-filter scan fast-paths it (no LLM call) -- only the other two
+    # documents make scripted relevance calls. max_concurrency=1 (passed below) keeps
+    # each pass's calls in filename order so this script's positions line up.
     scripted = [
-        # --- Pass 0: relevance (one call per document) ---
-        {  # irrelevant_doc.txt -- not relevant
-            "tool": RELEVANCE_TOOL_NAME,
-            "input": {"document_relevant": False, "entities": [NOT_MENTIONED("Group Alpha"), NOT_MENTIONED("Group Beta")]},
-        },
+        # --- Pass 0: relevance (one call per document with a scan hit) ---
         {  # mixed_findings_doc.txt -- Group Beta, financial_health
             "tool": RELEVANCE_TOOL_NAME,
             "input": {
@@ -103,9 +103,9 @@ def test_full_pipeline_catches_both_failure_modes(tmp_path):
     ]
     client = FakeClient(scripted)
 
-    run_relevance_pass(config, store, client)
-    run_extraction_pass(config, store, client)
-    run_verification_pass(config, store, client)
+    run_relevance_pass(config, store, client, max_concurrency=1)
+    run_extraction_pass(config, store, client, max_concurrency=1)
+    run_verification_pass(config, store, client, max_concurrency=1)
 
     out_dir = tmp_path / "exports"
     export_all(store, out_dir)

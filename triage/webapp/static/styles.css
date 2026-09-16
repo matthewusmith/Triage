@@ -11,8 +11,12 @@
   --ink-faint: #A69C8B;
   --supported-bg: #E7F1EA; --supported-fg: #2F6B4F;
   --overstated-bg: #FBF0DC; --overstated-fg: #92600F;
-  --confirmed-bg: #E3F3E3; --confirmed-fg: #0ca30c;
-  --dismissed-bg: #FBE7E7; --dismissed-fg: #d03b3b;
+  /* Darkened from the original #0ca30c/#d03b3b -- those failed WCAG contrast
+     against their own washes (confirmed ~2.9:1, dismissed ~4.0:1); these clear
+     4.5:1 at the 12px sizes both are used at while staying clearly distinct from
+     the muted Verified Sage/Caution Amber pair (the Two Ledgers Rule). */
+  --confirmed-bg: #E3F3E3; --confirmed-fg: #087a08;
+  --dismissed-bg: #FBE7E7; --dismissed-fg: #b52424;
   --unreviewed-bg: #F1EADA; --unreviewed-fg: #A69C8B;
   --highlight: #FCE9A8;
 }
@@ -32,7 +36,44 @@ input, textarea { font-family: inherit; }
 input:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 ::placeholder { color: var(--ink-faint); }
 
-#app { min-height: 100vh; display: flex; flex-direction: column; }
+#app { min-height: 100vh; }
+
+.app-shell { display: flex; min-height: 100vh; }
+.app-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+.sidebar {
+  width: 260px; flex-shrink: 0; background: #FDFBF6; border-right: 1px solid var(--border);
+  padding: 20px 16px; overflow-y: auto;
+}
+.sidebar-new-search {
+  width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 10px 14px; margin-bottom: 20px; font-size: 14px; font-weight: 600;
+  border: 1px solid var(--accent); border-radius: 4px; background: var(--surface);
+  color: var(--accent); cursor: pointer;
+}
+.sidebar-section-label {
+  margin: 0 0 10px; font-size: 11px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: 0.04em; color: var(--ink-faint);
+}
+.sidebar-empty { font-size: 13px; color: var(--ink-faint); padding: 0 12px; }
+.sidebar-entity-row-wrap { display: flex; align-items: flex-start; }
+.sidebar-entity-row {
+  flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  text-align: left; padding: 10px 12px; border: none; border-radius: 6px;
+  background: transparent; cursor: pointer;
+}
+.sidebar-entity-row:hover { background: var(--surface-alt); }
+.sidebar-entity-row.active { background: var(--ink); }
+.sidebar-entity-row.active .sidebar-entity-name { color: #FDFBF6; }
+.sidebar-entity-row.active .sidebar-entity-meta { color: #FDFBF6; opacity: 0.75; }
+.sidebar-entity-name { font-size: 14px; font-weight: 600; color: var(--ink); }
+.sidebar-entity-meta { font-size: 12px; color: var(--ink-faint); }
+.sidebar-entity-expand { width: 26px; height: 26px; margin-top: 6px; flex-shrink: 0; }
+.sidebar-run-history { padding: 6px 12px 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+.sidebar-run-row { border-left: 2px solid var(--border); padding-left: 10px; }
+.sidebar-run-range { display: block; font-size: 12px; font-weight: 600; color: var(--ink); }
+.sidebar-run-indicators, .sidebar-run-meta { display: block; font-size: 11px; color: var(--ink-faint); }
+.icon-btn.sidebar-toggle-btn { display: none; width: 32px; height: 32px; }
 
 .topbar {
   display: flex; align-items: center; justify-content: space-between;
@@ -104,17 +145,34 @@ table.findings { width: 100%; border-collapse: collapse; border: 1px solid var(-
 table.findings thead th { text-align: left; background: var(--surface-alt); border-bottom: 1px solid var(--border); padding: 12px 20px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--ink-muted); }
 table.findings tbody tr { border-bottom: 1px solid var(--border-soft); cursor: pointer; }
 table.findings tbody td { padding: 16px 20px; vertical-align: top; }
-.review-dot { display: block; width: 8px; height: 8px; border-radius: 999px; margin-top: 6px; }
 .status-pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
 .finding-assessment { margin: 0 0 6px; font-family: 'Source Serif 4', Georgia, serif; font-size: 15px; line-height: 1.5; }
-.finding-quote { margin: 0; font-size: 13px; font-style: italic; color: #8A8069; }
+.finding-quote { margin: 0; font-size: 13px; font-style: italic; color: var(--ink-muted); }
 
 .report-grid { display: grid; grid-template-columns: 1fr 320px; gap: 48px; align-items: start; }
 .report-body p { font-family: 'Source Serif 4', Georgia, serif; font-size: 17px; line-height: 1.75; margin: 0 0 20px; }
-.report-body mark { background: var(--highlight); color: var(--ink); padding: 1px 2px; border-radius: 2px; }
+.report-body mark { background: var(--highlight); color: var(--ink); padding: 1px 2px; border-radius: 4px; }
 .margin-note { position: sticky; top: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px; }
 .pager { display: flex; align-items: center; gap: 4px; }
 .pager .icon-btn { width: 30px; height: 30px; }
+
+.progressive-banner {
+  background: var(--surface-alt); color: var(--ink); border: 1px solid var(--border);
+  border-radius: 6px; padding: 10px 14px; font-size: 14px; margin-bottom: 16px; cursor: pointer;
+}
+.progressive-banner:hover { background: var(--border-soft); }
+
+.bulk-bar {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  background: var(--surface-alt); border: 1px solid var(--border); border-radius: 6px;
+  padding: 10px 14px; margin-bottom: 16px; font-size: 13px; color: var(--ink-muted);
+}
+
+.key-hint {
+  display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+  border: 1px solid currentColor; opacity: 0.6;
+}
 
 .toast {
   position: fixed; bottom: 24px; right: 24px; background: var(--ink); color: #FDFBF6;
@@ -129,4 +187,17 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
   .report-grid { grid-template-columns: 1fr; }
   table.findings, table.findings thead, table.findings tbody, table.findings tr, table.findings td { display: block; }
   table.findings thead { display: none; }
+
+  /* The sidebar becomes an off-canvas drawer rather than permanently consuming
+     horizontal space -- one of two places (with the toast) where the Flat Reading
+     Room Rule's shadow exception applies, since an open drawer is meant to read as
+     temporarily above the page. */
+  .sidebar {
+    position: fixed; top: 0; left: 0; bottom: 0; z-index: 30; width: 82vw; max-width: 300px;
+    transform: translateX(-100%); transition: transform 0.2s ease;
+    box-shadow: 0 8px 20px rgba(36,31,24,0.25);
+  }
+  .sidebar.open { transform: translateX(0); }
+  .sidebar-scrim { position: fixed; inset: 0; background: rgba(36,31,24,0.35); z-index: 25; }
+  .icon-btn.sidebar-toggle-btn { display: inline-flex; }
 }

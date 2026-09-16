@@ -22,19 +22,13 @@ def test_relevance_pass_writes_expected_rows(tmp_path):
     config = load_project_config(FIXTURE_ROOT / "project.yaml")
     store = _seeded_store(tmp_path)
 
-    # Three documents ingested (relevant_doc, irrelevant_doc, mixed_findings_doc),
-    # processed in filename order -- one canned relevance verdict each.
+    # Three documents ingested (relevant_doc, irrelevant_doc, mixed_findings_doc).
+    # irrelevant_doc.txt mentions neither "Group Alpha"/"Alpha Front" nor "Group
+    # Beta" anywhere in its text, so the deterministic pre-filter scan routes it to a
+    # fast-path verdict and skips the LLM call entirely -- only the other two
+    # documents make a scripted call, in filename order. max_concurrency=1 pins that
+    # order so FakeClient's positional script matches deterministically.
     scripted = [
-        {  # irrelevant_doc.txt
-            "tool": RELEVANCE_TOOL_NAME,
-            "input": {
-                "document_relevant": False,
-                "entities": [
-                    {"entity_name": "Group Alpha", "mentioned": False, "indicators_touched": [], "reason": "not mentioned"},
-                    {"entity_name": "Group Beta", "mentioned": False, "indicators_touched": [], "reason": "not mentioned"},
-                ],
-            },
-        },
         {  # mixed_findings_doc.txt
             "tool": RELEVANCE_TOOL_NAME,
             "input": {
@@ -58,18 +52,32 @@ def test_relevance_pass_writes_expected_rows(tmp_path):
     ]
     client = FakeClient(scripted)
 
-    summary = run_relevance_pass(config, store, client)
+    summary = run_relevance_pass(config, store, client, max_concurrency=1)
 
     assert summary.processed == 3
     assert summary.failed == 0
+    assert len(client.calls) == 2
 
     counts = store.summary_counts()
     assert counts["relevance_done"] == 3
     assert counts["relevant_documents"] == 2
+    assert counts["relevance_fastpathed"] == 1
 
     relevant_doc = next(d for d in store.all_documents() if d["filename"] == "relevant_doc.txt")
     entities = store.relevant_entities_for(relevant_doc["id"])
     assert entities == ["Group Alpha"]
+
+    irrelevant_doc = next(d for d in store.all_documents() if d["filename"] == "irrelevant_doc.txt")
+    verdict_row = store.conn.execute(
+        "SELECT document_relevant, verdict_source FROM relevance_verdicts WHERE document_id = ?",
+        (irrelevant_doc["id"],),
+    ).fetchone()
+    assert verdict_row["document_relevant"] == 0
+    assert verdict_row["verdict_source"] == "scan_fastpath"
+    llm_call_count = store.conn.execute(
+        "SELECT COUNT(*) FROM llm_calls WHERE document_id = ?", (irrelevant_doc["id"],)
+    ).fetchone()[0]
+    assert llm_call_count == 0
 
     store.close()
 

@@ -15,7 +15,7 @@ from triage.webapp import jobs
 from triage.webapp.app import create_app
 
 ARTICLE_BODY = (
-    "The group secured a major new funding partnership with a foreign government this year, "
+    "Test Group secured a major new funding partnership with a foreign government this year, "
     "according to officials familiar with the matter."
 )
 
@@ -62,8 +62,10 @@ def client(tmp_path, monkeypatch):
             "tool": SUMMARY_TOOL_NAME,
             "input": {"summary": "Test Group secured a new funding partnership with a foreign government."},
         },
-        # Consumed only by test_manual_upload_is_ingested's second (uploaded) document --
-        # not relevant, so no further extraction/verification/summarization calls follow.
+        # Not actually consumed: test_manual_upload_is_ingested's second (uploaded)
+        # document doesn't mention "Test Group" anywhere in its text, so the
+        # deterministic pre-filter scan fast-paths it (no LLM call) rather than using
+        # this script entry -- left here as a harmless unused step.
         {
             "tool": RELEVANCE_TOOL_NAME,
             "input": {"document_relevant": False, "entities": [{"entity_name": "Test Group", "mentioned": False, "indicators_touched": [], "reason": "not mentioned"}]},
@@ -112,7 +114,7 @@ def test_search_requires_a_timeframe(client):
     assert resp.status_code == 400
 
 
-def test_full_search_to_export_flow(client):
+def test_full_search_to_export_flow(client, tmp_path):
     resp = _submit_search(client)
     assert resp.status_code == 200
     data = resp.get_json()
@@ -151,12 +153,79 @@ def test_full_search_to_export_flow(client):
     findings_after = client.get(f"/api/projects/{slug}/findings").get_json()["findings"]
     assert findings_after[0]["review_status"] == "confirmed"
     assert findings_after[0]["review_note"] == "Looks right."
+    assert findings_after[0]["review_source"] == "human"
 
     export_resp = client.get(f"/api/projects/{slug}/export")
     assert export_resp.status_code == 200
     zf = zipfile.ZipFile(io.BytesIO(export_resp.data))
     assert set(zf.namelist()) == {"datapoints.csv", "relevance_summary.csv", "relevance_entities.csv"}
     assert b"Test Group" in zf.read("datapoints.csv")
+
+    # Download-only: no persistent copy left in the project's exports/ folder.
+    exports_dir = tmp_path / "web-projects" / slug / "exports"
+    assert list(exports_dir.iterdir()) == []
+
+
+def test_findings_response_includes_pagination_metadata(client):
+    resp = _submit_search(client)
+    data = resp.get_json()
+    _wait_for_job(client, data["job_id"])
+    slug = data["project"]
+
+    page = client.get(f"/api/projects/{slug}/findings?page=1&page_size=1").get_json()
+    assert page["page"] == 1
+    assert page["page_size"] == 1
+    assert page["total"] == 1
+    assert len(page["findings"]) == 1
+
+
+def test_bulk_review_updates_every_listed_finding(client):
+    resp = _submit_search(client)
+    data = resp.get_json()
+    _wait_for_job(client, data["job_id"])
+    slug = data["project"]
+
+    finding_id = client.get(f"/api/projects/{slug}/findings").get_json()["findings"][0]["id"]
+    resp = client.post(
+        f"/api/projects/{slug}/findings/bulk-review",
+        json={"ids": [finding_id], "status": "dismissed", "note": "Bulk-dismissed."},
+    )
+    assert resp.status_code == 200
+    assert resp.get_json()["count"] == 1
+
+    findings = client.get(f"/api/projects/{slug}/findings").get_json()["findings"]
+    assert findings[0]["review_status"] == "dismissed"
+    assert findings[0]["review_source"] == "human"
+
+
+def test_auto_triage_preview_apply_and_override(client):
+    resp = _submit_search(client)
+    data = resp.get_json()
+    _wait_for_job(client, data["job_id"])
+    slug = data["project"]
+
+    # The one finding is grounded exactly + verified supported + unreviewed --
+    # eligible for auto-triage.
+    preview = client.get(f"/api/projects/{slug}/findings/auto-triage").get_json()
+    assert preview["count"] == 1
+
+    apply_resp = client.post(f"/api/projects/{slug}/findings/auto-triage")
+    assert apply_resp.status_code == 200
+    assert apply_resp.get_json()["count"] == 1
+
+    findings = client.get(f"/api/projects/{slug}/findings").get_json()["findings"]
+    assert findings[0]["review_status"] == "confirmed"
+    assert findings[0]["review_source"] == "auto_rule"
+
+    # Nothing left to auto-triage now that the only finding is no longer unreviewed.
+    assert client.get(f"/api/projects/{slug}/findings/auto-triage").get_json()["count"] == 0
+
+    # An analyst opening and overriding it by hand always wins.
+    finding_id = findings[0]["id"]
+    client.post(f"/api/projects/{slug}/findings/{finding_id}/review", json={"status": "confirmed", "note": "Checked it myself."})
+    findings_after = client.get(f"/api/projects/{slug}/findings").get_json()["findings"]
+    assert findings_after[0]["review_source"] == "human"
+    assert findings_after[0]["review_note"] == "Checked it myself."
 
 
 def test_unknown_project_is_404(client):
@@ -181,3 +250,39 @@ def test_manual_upload_is_ingested(client, tmp_path):
 
     overview = client.get(f"/api/projects/{slug}/overview").get_json()
     assert overview["stats"]["documents_total"] == 2
+
+    # A manual upload isn't a search -- it must not add a search_runs row.
+    runs = client.get(f"/api/projects/{slug}/runs").get_json()["runs"]
+    assert len(runs) == 1
+
+
+def test_projects_list_and_run_history_after_a_search(client):
+    resp = _submit_search(client)
+    data = resp.get_json()
+    _wait_for_job(client, data["job_id"])
+    slug = data["project"]
+
+    projects = client.get("/api/projects").get_json()["projects"]
+    assert len(projects) == 1
+    entry = projects[0]
+    assert entry["slug"] == slug
+    assert entry["name"] == "Test Group"
+    assert entry["run_count"] == 1
+    assert entry["last_search_status"] == "done"
+    assert entry["last_searched_at"] is not None
+    assert entry["datapoints_total"] == 1
+    assert entry["indicators"] == ["Financial health"]
+
+    runs = client.get(f"/api/projects/{slug}/runs").get_json()["runs"]
+    assert len(runs) == 1
+    run = runs[0]
+    assert run["time_range"] == "month"
+    assert run["start_date"] is None
+    assert run["indicator_names"] == ["Financial health"]
+    assert run["status"] == "done"
+    assert run["fetched_count"] == 1
+    assert run["written_count"] == 1
+
+
+def test_projects_list_is_empty_before_any_search(client):
+    assert client.get("/api/projects").get_json()["projects"] == []

@@ -57,6 +57,10 @@ class IndicatorDef(BaseModel):
 class ModelConfig(BaseModel):
     name: str = "claude-sonnet-5"
     base_max_tokens: int = 4096
+    # Concurrent LLM calls in flight per pipeline pass -- this is rate-limit headroom
+    # for this API key, not a tuned value (no real load-test data yet). An analyst
+    # hitting 429s under sustained load should lower it in project.yaml.
+    max_concurrency: int = 8
 
 
 class ProjectConfig(BaseModel):

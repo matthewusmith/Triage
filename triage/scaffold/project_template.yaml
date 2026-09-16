@@ -16,3 +16,6 @@ indicators:
 model:
   name: "claude-sonnet-5"
   base_max_tokens: 4096
+  # Concurrent LLM calls in flight per pipeline pass. Trades off run latency against
+  # your API key's rate-limit headroom -- lower this if you see rate-limit retries.
+  max_concurrency: 8

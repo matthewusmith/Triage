@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS relevance_verdicts (
     document_relevant INTEGER NOT NULL,
     model_version TEXT NOT NULL,
     project_config_hash TEXT NOT NULL,
+    -- 'llm' (the normal Pass 0 call) or 'scan_fastpath' (routed around the LLM call
+    -- because the deterministic entity/alias scan found zero matches -- see
+    -- triage.pipeline.relevance). Always visible/overridable, never a silent drop.
+    verdict_source TEXT NOT NULL DEFAULT 'llm',
     created_at TEXT NOT NULL,
     UNIQUE(document_id)
 );
@@ -85,6 +89,10 @@ CREATE TABLE IF NOT EXISTS analyst_review (
     datapoint_id INTEGER PRIMARY KEY REFERENCES datapoints(id),
     status TEXT NOT NULL DEFAULT 'unreviewed',
     note TEXT NOT NULL DEFAULT '',
+    -- 'human' (an analyst clicked confirm/dismiss) or 'auto_rule' (confidence-based
+    -- auto-triage -- see TriageStore.apply_auto_triage). Opening the row and
+    -- confirming/dismissing it by hand always overwrites this back to 'human'.
+    source TEXT NOT NULL DEFAULT 'human',
     updated_at TEXT NOT NULL
 );
 
@@ -98,6 +106,28 @@ CREATE TABLE IF NOT EXISTS indicator_summaries (
     generated_at TEXT NOT NULL,
     PRIMARY KEY (entity_name, indicator_name)
 );
+
+-- A log of Tavily-search job submissions (not manual uploads), purely for the
+-- analyst's own visibility into what/when was searched -- see
+-- TriageStore.start_search_run. Independent of documents/datapoints; a run's
+-- indicator_names is a comma-joined snapshot of what was active at submission time,
+-- since project.yaml's own indicator list only ever reflects the most recent search.
+CREATE TABLE IF NOT EXISTS search_runs (
+    id INTEGER PRIMARY KEY,
+    entity_name TEXT NOT NULL,
+    time_range TEXT,
+    start_date TEXT,
+    end_date TEXT,
+    indicator_names TEXT NOT NULL DEFAULT '',
+    fetched_count INTEGER,
+    written_count INTEGER,
+    skipped_empty_count INTEGER,
+    status TEXT NOT NULL DEFAULT 'running',
+    error_message TEXT,
+    started_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_search_runs_entity ON search_runs(entity_name);
 """
 
 
@@ -111,6 +141,37 @@ class TriageStore:
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Brings a project's existing database up to the current schema. Runs on
+        every open, regardless of whether it was last touched by the CLI, a
+        background job, or a read-only webapp request:
+
+        1. Re-runs the full schema script. Every statement in it is `CREATE TABLE/
+           INDEX IF NOT EXISTS`, so this is a genuine no-op against a table that
+           already exists (SQLite doesn't diff columns on IF NOT EXISTS) -- its only
+           effect is creating a table introduced after this database was first
+           created (e.g. search_runs), which init_db() alone wouldn't do for an
+           existing real project's database.
+        2. Backfills columns added to an already-existing table after the fact
+           (verdict_source, source) via PRAGMA table_info + ALTER TABLE, since step 1
+           can't add columns to a table SQLite considers already "created".
+        """
+        self.conn.executescript(_SCHEMA)
+        self.conn.commit()
+        self._add_column_if_missing("relevance_verdicts", "verdict_source", "TEXT NOT NULL DEFAULT 'llm'")
+        self._add_column_if_missing("analyst_review", "source", "TEXT NOT NULL DEFAULT 'human'")
+
+    def _add_column_if_missing(self, table: str, column: str, definition: str) -> None:
+        if not self.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone():
+            return  # table doesn't exist yet -- init_db() will create it with this column already present
+        existing = {row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")}
+        if column not in existing:
+            self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
@@ -214,8 +275,8 @@ class TriageStore:
         self.conn.execute("DELETE FROM relevance_entity_mentions WHERE document_id = ?", (document_id,))
         self.conn.execute(
             """INSERT INTO relevance_verdicts
-               (document_id, document_relevant, model_version, project_config_hash, created_at)
-               VALUES (?, ?, ?, ?, ?)""",
+               (document_id, document_relevant, model_version, project_config_hash, verdict_source, created_at)
+               VALUES (?, ?, ?, ?, 'llm', ?)""",
             (document_id, int(result.document_relevant), model_version, project_config_hash, _now()),
         )
         for mention in result.entities:
@@ -229,6 +290,36 @@ class TriageStore:
                     document_id, mention.entity_name, int(mention.mentioned),
                     ",".join(mention.indicators_touched), mention.reason, int(disagree),
                 ),
+            )
+        self.conn.commit()
+
+    def insert_relevance_verdict_fastpath(
+        self,
+        document_id: int,
+        entity_scan_hits: dict[str, EntityScanHit],
+        *,
+        project_config_hash: str,
+    ) -> None:
+        """Routes a document with zero entity/alias scan hits to a deterministic
+        'not relevant' verdict instead of an LLM call (see triage.pipeline.relevance).
+        Recorded in the same tables as a normal verdict, distinguished only by
+        verdict_source='scan_fastpath' -- stays visible in the UI/export and gets
+        reprocessed through the full LLM path by a `--force` rerun like any other
+        document, so nothing is silently dropped."""
+        self.conn.execute("DELETE FROM relevance_verdicts WHERE document_id = ?", (document_id,))
+        self.conn.execute("DELETE FROM relevance_entity_mentions WHERE document_id = ?", (document_id,))
+        self.conn.execute(
+            """INSERT INTO relevance_verdicts
+               (document_id, document_relevant, model_version, project_config_hash, verdict_source, created_at)
+               VALUES (?, 0, 'scan_fastpath', ?, 'scan_fastpath', ?)""",
+            (document_id, project_config_hash, _now()),
+        )
+        for entity_name in entity_scan_hits:
+            self.conn.execute(
+                """INSERT INTO relevance_entity_mentions
+                   (document_id, entity_name, mentioned, indicators_touched, reason, scan_llm_disagreement)
+                   VALUES (?, ?, 0, '', ?, 0)""",
+                (document_id, entity_name, "No entity/alias match found by the deterministic pre-filter scan."),
             )
         self.conn.commit()
 
@@ -304,42 +395,133 @@ class TriageStore:
         query += " ORDER BY dp.entity_name, dp.indicator_name, d.filename"
         return self.conn.execute(query, params).fetchall()
 
+    def _review_filters(
+        self,
+        entity: str | None,
+        indicator: str | None,
+        review_status: str | None,
+        verification_status: str | None,
+    ) -> tuple[str, list[str]]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if entity:
+            clauses.append("dp.entity_name = ?")
+            params.append(entity)
+        if indicator:
+            clauses.append("dp.indicator_name = ?")
+            params.append(indicator)
+        if review_status == "auto_confirmed":
+            # A synthetic review_status value, not a real analyst_review.status --
+            # narrows "confirmed" down to just the auto-triage subset for auditing
+            # (see apply_auto_triage). The plain "confirmed" filter still matches both.
+            clauses.append("COALESCE(ar.status, 'unreviewed') = 'confirmed'")
+            clauses.append("COALESCE(ar.source, 'human') = 'auto_rule'")
+        elif review_status:
+            clauses.append("COALESCE(ar.status, 'unreviewed') = ?")
+            params.append(review_status)
+        if verification_status:
+            clauses.append("dp.verification_status = ?")
+            params.append(verification_status)
+        where = (" AND " + " AND ".join(clauses)) if clauses else ""
+        return where, params
+
     def datapoints_with_review(
-        self, entity: str | None = None, indicator: str | None = None, review_status: str | None = None
+        self,
+        entity: str | None = None,
+        indicator: str | None = None,
+        review_status: str | None = None,
+        verification_status: str | None = None,
+        sort: str = "default",
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[sqlite3.Row]:
-        """Like datapoints_for, plus the analyst's own review status/note (defaulting
-        to 'unreviewed' for datapoints no one has looked at yet)."""
-        query = """
+        """Like datapoints_for, plus the analyst's own review status/note/source
+        (defaulting to 'unreviewed'/'human' for datapoints no one has looked at yet).
+
+        sort='needs_review_first' bubbles flagged (overstated/unsupported) and
+        still-unreviewed findings to the top; sort='default' keeps the original
+        entity/indicator/filename/id ordering. limit/offset paginate; omitting limit
+        returns every matching row, as before."""
+        where, params = self._review_filters(entity, indicator, review_status, verification_status)
+        order = "dp.entity_name, dp.indicator_name, d.filename, dp.id"
+        if sort == "needs_review_first":
+            order = (
+                "CASE WHEN dp.verification_status IN ('overstated', 'unsupported') THEN 0 ELSE 1 END, "
+                "CASE WHEN COALESCE(ar.status, 'unreviewed') = 'unreviewed' THEN 0 ELSE 1 END, " + order
+            )
+        query = f"""
             SELECT dp.*, d.filename, d.title, d.filepath,
                    COALESCE(ar.status, 'unreviewed') AS review_status,
-                   COALESCE(ar.note, '') AS review_note
+                   COALESCE(ar.note, '') AS review_note,
+                   COALESCE(ar.source, 'human') AS review_source
             FROM datapoints dp
             JOIN documents d ON d.id = dp.document_id
             LEFT JOIN analyst_review ar ON ar.datapoint_id = dp.id
-            WHERE 1=1
+            WHERE 1=1{where}
+            ORDER BY {order}
         """
-        params: list[str] = []
+        if limit is not None:
+            query += " LIMIT ? OFFSET ?"
+            params = [*params, limit, offset]
+        return self.conn.execute(query, params).fetchall()
+
+    def count_datapoints_with_review(
+        self,
+        entity: str | None = None,
+        indicator: str | None = None,
+        review_status: str | None = None,
+        verification_status: str | None = None,
+    ) -> int:
+        where, params = self._review_filters(entity, indicator, review_status, verification_status)
+        query = f"""
+            SELECT COUNT(*) FROM datapoints dp
+            LEFT JOIN analyst_review ar ON ar.datapoint_id = dp.id
+            WHERE 1=1{where}
+        """
+        return self.conn.execute(query, params).fetchone()[0]
+
+    def set_review(self, datapoint_id: int, status: str, note: str, *, source: str = "human") -> None:
+        self.conn.execute(
+            """INSERT INTO analyst_review (datapoint_id, status, note, source, updated_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(datapoint_id) DO UPDATE SET status=excluded.status,
+                   note=excluded.note, source=excluded.source, updated_at=excluded.updated_at""",
+            (datapoint_id, status, note, source, _now()),
+        )
+        self.conn.commit()
+
+    # --- confidence-based auto-triage ------------------------------------------------
+
+    AUTO_TRIAGE_GROUNDING_STATUS = "confirmed"  # GroundingStatus.CONFIRMED.value
+    AUTO_TRIAGE_VERIFICATION_STATUS = "supported"  # VerificationStatus.SUPPORTED.value
+    AUTO_TRIAGE_NOTE = "Auto-confirmed: exact quote match + supported verification."
+
+    def auto_triage_candidates(self, entity: str | None = None) -> list[sqlite3.Row]:
+        """Datapoints eligible for confidence-based auto-triage: an exact
+        (non-fuzzy) grounding match, an independently-supported verification verdict,
+        and not yet reviewed by anyone -- an explicit, analyst-triggered action (see
+        apply_auto_triage), never something a pipeline run applies on its own."""
+        query = """
+            SELECT dp.id FROM datapoints dp
+            LEFT JOIN analyst_review ar ON ar.datapoint_id = dp.id
+            WHERE dp.grounding_status = ? AND dp.verification_status = ?
+              AND COALESCE(ar.status, 'unreviewed') = 'unreviewed'
+        """
+        params = [self.AUTO_TRIAGE_GROUNDING_STATUS, self.AUTO_TRIAGE_VERIFICATION_STATUS]
         if entity:
             query += " AND dp.entity_name = ?"
             params.append(entity)
-        if indicator:
-            query += " AND dp.indicator_name = ?"
-            params.append(indicator)
-        if review_status:
-            query += " AND COALESCE(ar.status, 'unreviewed') = ?"
-            params.append(review_status)
-        query += " ORDER BY dp.entity_name, dp.indicator_name, d.filename, dp.id"
         return self.conn.execute(query, params).fetchall()
 
-    def set_review(self, datapoint_id: int, status: str, note: str) -> None:
-        self.conn.execute(
-            """INSERT INTO analyst_review (datapoint_id, status, note, updated_at)
-               VALUES (?, ?, ?, ?)
-               ON CONFLICT(datapoint_id) DO UPDATE SET status=excluded.status,
-                   note=excluded.note, updated_at=excluded.updated_at""",
-            (datapoint_id, status, note, _now()),
-        )
-        self.conn.commit()
+    def apply_auto_triage(self, entity: str | None = None) -> int:
+        """Marks every auto_triage_candidates() row confirmed with source='auto_rule'.
+        Never touches a row a human has already reviewed (candidates are re-selected
+        fresh, not cached) -- opening any of these in the report view and clicking
+        Confirm/Dismiss overwrites it back to source='human', always one click away."""
+        candidates = self.auto_triage_candidates(entity)
+        for row in candidates:
+            self.set_review(row["id"], "confirmed", self.AUTO_TRIAGE_NOTE, source="auto_rule")
+        return len(candidates)
 
     def entity_indicator_pairs(self) -> list[tuple[str, str]]:
         rows = self.conn.execute(
@@ -365,7 +547,7 @@ class TriageStore:
 
     def relevance_summary_rows(self) -> list[sqlite3.Row]:
         query = """
-            SELECT d.filename, d.title, rv.document_relevant,
+            SELECT d.filename, d.title, rv.document_relevant, rv.verdict_source,
                    GROUP_CONCAT(DISTINCT CASE WHEN rem.mentioned = 1 THEN rem.entity_name END) AS entities_mentioned,
                    GROUP_CONCAT(DISTINCT NULLIF(rem.indicators_touched, '')) AS indicators_touched,
                    GROUP_CONCAT(DISTINCT CASE WHEN rem.mentioned = 1 THEN rem.reason END) AS reason_summary
@@ -405,6 +587,49 @@ class TriageStore:
         )
         self.conn.commit()
 
+    # --- search runs -------------------------------------------------------------
+
+    def start_search_run(self, entity_name: str, date_params: dict, indicator_names: list[str]) -> int:
+        """Logs the start of a Tavily-search job submission (not a manual upload) --
+        purely descriptive/audit metadata for the sidebar, independent of documents/
+        datapoints. date_params mirrors resolve_date_params()'s three shapes: a
+        time_range preset, an explicit start/end range, or {} for all time."""
+        cur = self.conn.execute(
+            """INSERT INTO search_runs
+               (entity_name, time_range, start_date, end_date, indicator_names, status, started_at)
+               VALUES (?, ?, ?, ?, ?, 'running', ?)""",
+            (
+                entity_name, date_params.get("time_range"), date_params.get("start_date"),
+                date_params.get("end_date"), ",".join(indicator_names), _now(),
+            ),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    def complete_search_run(self, run_id: int, *, fetched: int, written: int, skipped_empty: int) -> None:
+        self.conn.execute(
+            """UPDATE search_runs SET status='done', fetched_count=?, written_count=?,
+               skipped_empty_count=?, completed_at=? WHERE id=?""",
+            (fetched, written, skipped_empty, _now(), run_id),
+        )
+        self.conn.commit()
+
+    def fail_search_run(self, run_id: int, error_message: str) -> None:
+        self.conn.execute(
+            "UPDATE search_runs SET status='error', error_message=?, completed_at=? WHERE id=?",
+            (error_message, _now(), run_id),
+        )
+        self.conn.commit()
+
+    def list_search_runs(self, entity_name: str | None = None) -> list[sqlite3.Row]:
+        query = "SELECT * FROM search_runs"
+        params: list[str] = []
+        if entity_name:
+            query += " WHERE entity_name = ?"
+            params.append(entity_name)
+        query += " ORDER BY started_at DESC, id DESC"
+        return self.conn.execute(query, params).fetchall()
+
     # --- status ----------------------------------------------------------------
 
     def summary_counts(self) -> dict:
@@ -418,6 +643,9 @@ class TriageStore:
             "documents_error": scalar("SELECT COUNT(*) FROM documents WHERE ingestion_status = 'error'"),
             "relevance_done": scalar("SELECT COUNT(*) FROM relevance_verdicts"),
             "relevant_documents": scalar("SELECT COUNT(*) FROM relevance_verdicts WHERE document_relevant = 1"),
+            "relevance_fastpathed": scalar(
+                "SELECT COUNT(*) FROM relevance_verdicts WHERE verdict_source = 'scan_fastpath'"
+            ),
             "datapoints_total": scalar("SELECT COUNT(*) FROM datapoints"),
             "datapoints_pending_verification": scalar(
                 "SELECT COUNT(*) FROM datapoints WHERE verification_status = 'pending'"

@@ -13,15 +13,18 @@ text as an uncached message block.
 from __future__ import annotations
 
 import os
+import random
+import time
 from typing import Callable, TypeVar
 
-from anthropic import Anthropic
+from anthropic import Anthropic, APIStatusError, RateLimitError
 from dotenv import load_dotenv
 from pydantic import BaseModel, ValidationError
 
 MAX_TOKENS_CEILING = 32000
 DEFAULT_MAX_TRUNCATION_RETRIES = 2
 DEFAULT_MAX_VALIDATION_RETRIES = 3
+DEFAULT_MAX_RATE_LIMIT_RETRIES = 5
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -41,6 +44,16 @@ def get_client() -> Anthropic:
     return Anthropic()
 
 
+def _retry_after_seconds(exc: APIStatusError) -> float | None:
+    value = exc.response.headers.get("retry-after")
+    if not value:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
 def request_with_retries(
     client: Anthropic,
     *,
@@ -53,27 +66,54 @@ def request_with_retries(
     base_max_tokens: int = 4096,
     max_truncation_retries: int = DEFAULT_MAX_TRUNCATION_RETRIES,
     max_validation_retries: int = DEFAULT_MAX_VALIDATION_RETRIES,
+    max_rate_limit_retries: int = DEFAULT_MAX_RATE_LIMIT_RETRIES,
 ):
     """Calls messages.create with a single forced tool, retrying on truncation
-    (doubling max_tokens) and on schema-validation failure (feeding the error back as
-    an error tool_result so the model self-corrects). Returns (parsed_model, usage).
+    (doubling max_tokens), on schema-validation failure (feeding the error back as
+    an error tool_result so the model self-corrects), and on rate-limit/transient
+    server errors (exponential backoff with jitter, honoring Retry-After when the API
+    sends one). Returns (parsed_model, usage).
+
+    The rate-limit backoff matters once callers run this concurrently (see
+    triage.pipeline.concurrency): several pool threads can get rate-limited by the
+    same burst, and jittering each one's wait keeps them from retrying in lockstep and
+    re-triggering the limit. A plain time.sleep() here only blocks the one worker
+    thread that hit the limit, not the whole process.
 
     Raises LLMCallFailure if retries are exhausted.
     """
     current_max_tokens = base_max_tokens
     truncation_attempts = 0
     validation_attempts = 0
+    rate_limit_attempts = 0
     local_messages = list(messages)
 
     while True:
-        response = client.messages.create(
-            model=model,
-            max_tokens=current_max_tokens,
-            system=system,
-            tools=[tool],
-            tool_choice={"type": "tool", "name": tool["name"]},
-            messages=local_messages,
-        )
+        try:
+            response = client.messages.create(
+                model=model,
+                max_tokens=current_max_tokens,
+                system=system,
+                tools=[tool],
+                tool_choice={"type": "tool", "name": tool["name"]},
+                messages=local_messages,
+            )
+        except APIStatusError as exc:
+            # RateLimitError (429) is a subclass of APIStatusError; also retry 5xx
+            # (transient server-side errors), but not other 4xx (those won't succeed
+            # on retry -- a bad request stays bad).
+            if not isinstance(exc, RateLimitError) and exc.status_code < 500:
+                raise
+            rate_limit_attempts += 1
+            if rate_limit_attempts > max_rate_limit_retries:
+                raise LLMCallFailure(
+                    f"{label}: rate-limited/server error after {rate_limit_attempts} attempt(s): {exc}"
+                ) from exc
+            wait = _retry_after_seconds(exc)
+            if wait is None:
+                wait = 2 ** rate_limit_attempts
+            time.sleep(wait + random.uniform(0, 1))
+            continue
 
         tool_use_blocks = [block for block in response.content if block.type == "tool_use"]
         if not tool_use_blocks:

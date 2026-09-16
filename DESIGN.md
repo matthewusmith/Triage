@@ -19,9 +19,9 @@ colors:
   verified-sage-wash: "#E7F1EA"
   caution-amber: "#92600F"
   caution-amber-wash: "#FBF0DC"
-  confirmed-green: "#0ca30c"
+  confirmed-green: "#087a08"
   confirmed-green-wash: "#E3F3E3"
-  dismissed-red: "#d03b3b"
+  dismissed-red: "#b52424"
   dismissed-red-wash: "#FBE7E7"
 typography:
   headline:
@@ -178,10 +178,13 @@ accent, and two separate status-color families that never share a role.
   "unsupported" specifically.
 
 ### Status pair 2 — what the analyst decided
-- **Confirmed Green** (`#0ca30c` on `#E3F3E3` wash): the analyst marked a finding
-  confirmed. Deliberately brighter/truer than Verified Sage.
-- **Dismissed Red** (`#d03b3b` on `#FBE7E7` wash): the analyst marked a finding
-  dismissed.
+- **Confirmed Green** (`#087a08` on `#E3F3E3` wash): the analyst marked a finding
+  confirmed. Deliberately brighter/truer than Verified Sage. Darkened from an
+  earlier `#0ca30c` after an audit found the brighter value failed WCAG contrast
+  (~2.9:1) against its own wash at the sizes it's actually used at; this value
+  clears 4.5:1 while staying clearly distinct from Verified Sage's more olive tone.
+- **Dismissed Red** (`#b52424` on `#FBE7E7` wash): the analyst marked a finding
+  dismissed. Also darkened from an earlier `#d03b3b` (~4.0:1) for the same reason.
 - *Unreviewed* re-uses **Card Catalog Tan** / **Pencil Faint** rather than a new
   color — an unreviewed finding is meant to look like untouched paper, not like a
   third status color.
@@ -228,12 +231,18 @@ a count, a filename) is sans. Neither font stands in for the other.
 
 ## Layout
 
-A single-column page (`max-width: 1180px`, centered) for results and report
+A persistent `260px` Sidebar occupies the far left edge on every screen (search,
+results, report reader) — see Navigation below. To its right, a single-column page
+(`max-width: 1180px`, centered within the remaining width) for results and report
 screens; the search form narrows further to `720px` since it's one column of form
 fields. Page padding is `40px` horizontal on desktop, dropping to `24px 16px` under
-`720px` width, where the findings table collapses from a table to stacked blocks and
+`720px` width, where the findings table collapses from a table to stacked blocks,
 the report's two-column grid (`1fr` reading column + `320px` margin note) collapses
-to one column.
+to one column, and the Sidebar itself collapses from a permanent column into an
+off-canvas drawer (see Elevation & Depth) opened via a topbar menu icon-button — an
+explicit, accepted consequence of the Topbar now spanning the main-content column
+rather than the full window edge-to-edge on desktop, since the Sidebar occupies the
+far-left edge instead.
 
 Spacing is a loose rhythm anchored at a few repeated values rather than a strict
 scale: `6px` for an icon sitting next to its label inside one control, `8px` between
@@ -253,14 +262,19 @@ entire system.
 
 ### Shadow Vocabulary
 - **Toast float** (`box-shadow: 0 8px 20px rgba(36,31,24,0.25)`): the transient
-  confirmation toast, and only the toast. It is the one element in the product that
-  is meant to read as floating above the page rather than living on it.
+  confirmation toast.
+- **Sidebar drawer float** (same `box-shadow: 0 8px 20px rgba(36,31,24,0.25)` value,
+  reused rather than a new one invented): the Sidebar only takes this on below the
+  `720px` breakpoint, where it becomes an off-canvas drawer instead of a permanent
+  column. At rest (desktop width, permanently docked) it is flat like everything
+  else — the shadow belongs to the *drawer* state specifically, not the Sidebar as
+  a component.
 
 ### Named Rules
 **The Flat Reading Room Rule.** Nothing at rest gets a shadow. If something needs to
-announce itself as temporary or above the page — a toast, a future modal — that is
-exactly when a shadow is earned; a shadow on a card or a button would say the paper
-metaphor doesn't apply to it, which isn't true anywhere yet.
+announce itself as temporary or above the page — a toast, an open drawer, a future
+modal — that is exactly when a shadow is earned; a shadow on a card or a button
+would say the paper metaphor doesn't apply to it, which isn't true anywhere yet.
 
 ## Shapes
 
@@ -294,8 +308,10 @@ a pill-shaped card both violate the same rule from opposite directions.
   than navy, since it's a minor in-form action, not a page-level one).
 - **Ghost** (`button-ghost`): no border or fill, Ledger Navy text, `8px 4px`
   padding, always paired with a small inline SVG icon ("← Back to results," "+ Add
-  indicator," "← New search"). This is the system's only always-icon-plus-text
-  button.
+  indicator"). This is the system's only always-icon-plus-text button, distinct
+  from the Sidebar's "+ New search" action (bordered, `secondary-btn`-style —
+  a persistent, page-level action earns a border; an in-flow navigational link
+  doesn't).
 - **Icon-only** (`icon-btn`): a circular hit area (currently unsized by CSS beyond
   the pager's explicit `30px`), no fill, Faded Ink icon color. Used for the report
   pager's prev/next and for removing an alias/indicator row.
@@ -335,9 +351,30 @@ a pill-shaped card both violate the same rule from opposite directions.
 
 ### Navigation
 - **Topbar:** Ledger Cream background (`#FDFBF6`), `1px` Folder Tan bottom border,
-  `20px 40px` padding. Wordmark in Title type with `0.04em` letter-spacing; a
-  ghost "← New search" link appears on the right once the analyst has left the
-  search screen, otherwise the space is empty rather than collapsing the layout.
+  `20px 40px` padding. Wordmark in Title type with `0.04em` letter-spacing. Spans
+  only the main-content column (not the full window), since the Sidebar occupies
+  the far-left edge. On desktop the right side is otherwise empty; below `720px` it
+  holds a menu icon-button that opens the Sidebar drawer.
+- **Sidebar:** a persistent `260px` left column present on every screen, Ledger
+  Cream background matching the Topbar (both are structural chrome, not content),
+  `1px` Folder Tan right border, `20px 16px` padding. Holds, top to bottom: a
+  pinned "+ New search" secondary-style action, a "Tracked entities" Label header,
+  then one row per tracked entity.
+  - **Tracked-entity row:** default = transparent background, Worn Ink entity name
+    (`14px/600` sans) over a Faded Ink metadata line (last-searched date, or "Never
+    searched"). Hover = Card Catalog Tan fill, the same warm-surface role already
+    used for table header rows and alias tags. Active (the currently-open entity) =
+    the system's existing "invert to ink" treatment — Worn Ink fill, Ledger Cream
+    text — the same state `.chip.active` already defines, now extended from a
+    filter selection to a persistent navigation selection.
+  - **Run-history sub-list:** an expand chevron (`icon-btn`) on each row reveals an
+    inline list of that entity's past search runs, left-bordered `2px` Folder Tan
+    rather than boxed in its own card (nested detail, not a new container).
+    Exclusively Label/Body-Sans type — a date range, an indicator-name snapshot, a
+    document count, a timestamp are all scanned metadata, never given the serif
+    reading treatment, per the Two Voices Rule.
+  - Below `720px` the Sidebar becomes an off-canvas drawer (see Elevation & Depth)
+    rather than a permanent column.
 - **Results tabs:** a two-item tab strip (Overview / Findings) directly under the
   page header, `6px 6px 0 0` radius (rounded top corners only, flush against the
   content below), active tab filled Ledger Navy with white text, inactive

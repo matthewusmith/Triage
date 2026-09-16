@@ -106,12 +106,20 @@ def cmd_search(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_progress(done: int, total: int) -> None:
+    end = "\n" if done == total else ""
+    print(f"\r  {done}/{total}", end=end, flush=True)
+
+
 def cmd_relevance(args: argparse.Namespace) -> int:
     config_path, _reports_dir, db_path = _project_paths(args.project)
     config = load_project_config(config_path)
     client = get_client()
     with TriageStore(db_path) as store:
-        summary = run_relevance_pass(config, store, client, limit=args.limit, force=args.force)
+        summary = run_relevance_pass(
+            config, store, client, limit=args.limit, force=args.force,
+            max_concurrency=args.max_concurrency, progress=_print_progress,
+        )
     print(f"Relevance: processed {summary.processed}, failed {summary.failed}.")
     for err in summary.errors:
         print(f"  ERROR: {err}")
@@ -123,7 +131,10 @@ def cmd_extract(args: argparse.Namespace) -> int:
     config = load_project_config(config_path)
     client = get_client()
     with TriageStore(db_path) as store:
-        summary = run_extraction_pass(config, store, client, limit=args.limit, force=args.force)
+        summary = run_extraction_pass(
+            config, store, client, limit=args.limit, force=args.force,
+            max_concurrency=args.max_concurrency, progress=_print_progress,
+        )
     print(f"Extraction: processed {summary.processed}, failed {summary.failed}.")
     for err in summary.errors:
         print(f"  ERROR: {err}")
@@ -135,7 +146,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
     config = load_project_config(config_path)
     client = get_client()
     with TriageStore(db_path) as store:
-        summary = run_verification_pass(config, store, client, limit=args.limit, force=args.force)
+        summary = run_verification_pass(
+            config, store, client, limit=args.limit, force=args.force,
+            max_concurrency=args.max_concurrency, progress=_print_progress,
+        )
     print(f"Verification: processed {summary.processed}, failed {summary.failed}.")
     for err in summary.errors:
         print(f"  ERROR: {err}")
@@ -205,6 +219,10 @@ def build_parser() -> argparse.ArgumentParser:
         add_project_arg(p)
         p.add_argument("--limit", type=int, default=None)
         p.add_argument("--force", action="store_true")
+        p.add_argument(
+            "--max-concurrency", type=int, default=None,
+            help="Concurrent LLM calls in flight (default: project.yaml's model.max_concurrency, currently 8)",
+        )
 
     p_ingest = sub.add_parser("ingest", help="Load reports/ into the datastore")
     add_project_arg(p_ingest)

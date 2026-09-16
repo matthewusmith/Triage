@@ -15,7 +15,10 @@ function icon(name) {
     plus: '<line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line>',
     x: '<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>',
     check: '<polyline points="20 6 9 17 4 12"></polyline>',
-    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>'
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>',
+    menu: '<line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line>',
+    'chevron-down': '<polyline points="6 9 12 15 18 9"></polyline>',
+    'chevron-up': '<polyline points="18 15 12 9 6 15"></polyline>'
   };
   return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + icons[name] + '</svg>';
 }
@@ -48,6 +51,10 @@ function apiPostForm(url, formData) {
   });
 }
 
+// An opt-in example project (see "Load example project" on the search screen) --
+// deliberately NOT the form's default state, since a live, submittable search
+// against a real, specific entity should never be one un-noticed click away.
+var SAMPLE_ENTITY = { groupName: 'Sinaloa Cartel', aliases: ['Cártel de Sinaloa', 'Federación'] };
 var DEFAULT_INDICATORS = [
   { name: 'Financial health', description: 'Evidence of funding sources, shortfalls, seizures, or windfalls.' },
   { name: 'Leadership', description: 'Evidence about leadership changes, structure, or capability.' },
@@ -81,10 +88,10 @@ var state = {
   view: 'search',
   resultsTab: 'overview',
   projectSlug: null,
-  groupName: 'Sinaloa Cartel',
-  aliases: ['Cártel de Sinaloa', 'Federación'],
+  groupName: '',
+  aliases: [],
   aliasInput: '',
-  indicators: DEFAULT_INDICATORS.map(function (d) { return { name: d.name, description: d.description }; }),
+  indicators: [],
   timeframeMode: 'preset',
   timeframePreset: 'month',
   customStart: '',
@@ -93,8 +100,16 @@ var state = {
   jobActive: false,
   jobMessage: '',
   jobPollHandle: null,
+  jobProgress: null,
   overview: null,
   findings: [],
+  findingsTotal: 0,
+  findingsPage: 1,
+  findingsPageSize: 50,
+  findingsSort: 'needs_review_first',
+  selectedFindingIds: [],
+  autoTriageCount: 0,
+  autoTriageBusy: false,
   statusFilter: 'all',
   indicatorFilter: 'all',
   reviewFilter: 'all',
@@ -102,12 +117,32 @@ var state = {
   activeDocument: null,
   reportError: null,
   toast: null,
-  uploadBusy: false
+  uploadBusy: false,
+  projects: [],
+  projectsLoaded: false,
+  expandedProjectSlug: null,
+  expandedRuns: null,
+  sidebarOpen: false
 };
+
+// Stages a still-running job passes through after relevance triage -- once here,
+// enough findings usually exist for progressive review to be worthwhile.
+var PAST_RELEVANCE_STAGES = ['extracting', 'verifying', 'summarizing'];
 
 function isTimeframeValid() {
   if (state.timeframeMode === 'preset') return true;
   return !!(state.customStart && state.customEnd && state.customStart <= state.customEnd);
+}
+
+function hasValidIndicators() {
+  return state.indicators.some(function (i) { return i.name.trim() && i.description.trim(); });
+}
+
+function loadExampleProject() {
+  state.groupName = SAMPLE_ENTITY.groupName;
+  state.aliases = SAMPLE_ENTITY.aliases.slice();
+  state.indicators = DEFAULT_INDICATORS.map(function (d) { return { name: d.name, description: d.description }; });
+  render();
 }
 
 function currentTimeframePayload() {
@@ -120,29 +155,193 @@ function currentTimeframePayload() {
 var app = document.getElementById('app');
 
 function render() {
-  var html = renderTopBar();
-  if (state.view === 'search') html += renderSearchView();
-  else if (state.view === 'results') html += renderResultsView();
-  else if (state.view === 'report') html += renderReportView();
-  if (state.toast) html += '<div class="toast">' + esc(state.toast) + '</div>';
+  var mainHtml = renderTopBar();
+  if (state.view === 'search') mainHtml += renderSearchView();
+  else if (state.view === 'results') mainHtml += renderResultsView();
+  else if (state.view === 'report') mainHtml += renderReportView();
+
+  var html =
+    '<div class="app-shell">' +
+      renderSidebar() +
+      (state.sidebarOpen ? '<div class="sidebar-scrim" id="sidebar-scrim"></div>' : '') +
+      '<div class="app-main">' + mainHtml + '</div>' +
+    '</div>';
+  if (state.toast) html += '<div class="toast" role="status" aria-live="polite">' + esc(state.toast) + '</div>';
   app.innerHTML = html;
+  bindSidebarEvents();
   bindEvents();
 }
 
 /* ---------- top bar ---------- */
 
 function renderTopBar() {
-  var back = state.view !== 'search'
-    ? '<button id="btn-new-search" class="ghost-btn">' + icon('back') + ' New search</button>'
-    : '<span></span>';
   return (
     '<div class="topbar">' +
       '<div style="display:flex;align-items:baseline;">' +
         '<span class="wordmark">TRIAGE</span><span class="tagline">Press reporting analysis</span>' +
       '</div>' +
-      back +
+      '<button id="btn-toggle-sidebar" class="icon-btn sidebar-toggle-btn" aria-label="Tracked entities">' + icon('menu') + '</button>' +
     '</div>'
   );
+}
+
+/* ---------- sidebar (tracked entities + search history) ---------- */
+
+function formatShortDateTime(iso) {
+  if (!iso) return '';
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function formatDateRange(startIso, endIso) {
+  var s = new Date(startIso + 'T00:00:00'), e = new Date(endIso + 'T00:00:00');
+  var sameMonth = s.getFullYear() === e.getFullYear() && s.getMonth() === e.getMonth();
+  var mS = s.toLocaleDateString('en-US', { month: 'short' });
+  if (sameMonth) return mS + ' ' + s.getDate() + '–' + e.getDate() + ', ' + e.getFullYear();
+  var mE = e.toLocaleDateString('en-US', { month: 'short' });
+  return mS + ' ' + s.getDate() + ' – ' + mE + ' ' + e.getDate() + ', ' + e.getFullYear();
+}
+
+function formatRunTimeframe(run) {
+  if (run.time_range) {
+    var preset = TIMEFRAME_PRESETS.filter(function (p) { return p.value === run.time_range; })[0];
+    return preset ? preset.label : run.time_range;
+  }
+  if (run.start_date && run.end_date) return formatDateRange(run.start_date, run.end_date);
+  return 'All time';
+}
+
+function formatRunCounts(run) {
+  return (run.written_count == null ? '—' : run.written_count) + ' written of ' +
+    (run.fetched_count == null ? '—' : run.fetched_count) + ' fetched';
+}
+
+function renderSidebar() {
+  var rows;
+  if (!state.projectsLoaded) {
+    rows = '<p class="sidebar-empty">Loading…</p>';
+  } else if (!state.projects.length) {
+    rows = '<p class="sidebar-empty">No entities yet.</p>';
+  } else {
+    rows = state.projects.map(function (p) {
+      var active = p.slug === state.projectSlug;
+      var expanded = p.slug === state.expandedProjectSlug;
+      var history = '';
+      if (expanded) {
+        if (!state.expandedRuns) {
+          history = '<div class="sidebar-run-history"><p class="sidebar-run-meta">Loading…</p></div>';
+        } else if (!state.expandedRuns.length) {
+          history = '<div class="sidebar-run-history"><p class="sidebar-run-meta">No search runs recorded.</p></div>';
+        } else {
+          history = '<div class="sidebar-run-history">' + state.expandedRuns.map(function (run) {
+            return (
+              '<div class="sidebar-run-row">' +
+                '<span class="sidebar-run-range">' + esc(formatRunTimeframe(run)) +
+                  (run.status === 'error' ? ' &middot; failed' : '') + '</span>' +
+                '<span class="sidebar-run-indicators">' + esc(run.indicator_names.join(', ') || 'No indicators') + '</span>' +
+                '<span class="sidebar-run-meta">' + esc(formatRunCounts(run)) + ' &middot; ' + esc(formatShortDateTime(run.started_at)) + '</span>' +
+              '</div>'
+            );
+          }).join('') + '</div>';
+        }
+      }
+      return (
+        '<div class="sidebar-entity">' +
+          '<div class="sidebar-entity-row-wrap">' +
+            '<button class="sidebar-entity-row' + (active ? ' active' : '') + '" data-slug="' + esc(p.slug) + '">' +
+              '<span class="sidebar-entity-name">' + esc(p.name) + '</span>' +
+              '<span class="sidebar-entity-meta">' + (p.last_searched_at ? esc(formatShortDateTime(p.last_searched_at)) : 'Never searched') + '</span>' +
+            '</button>' +
+            '<button class="icon-btn sidebar-entity-expand" data-slug="' + esc(p.slug) + '" aria-label="Search history">' + icon(expanded ? 'chevron-up' : 'chevron-down') + '</button>' +
+          '</div>' + history +
+        '</div>'
+      );
+    }).join('');
+  }
+  return (
+    '<div class="sidebar' + (state.sidebarOpen ? ' open' : '') + '">' +
+      '<button id="btn-new-search" class="sidebar-new-search">' + icon('plus') + ' New search</button>' +
+      '<p class="sidebar-section-label">Tracked entities</p>' +
+      '<div class="sidebar-entity-list">' + rows + '</div>' +
+    '</div>'
+  );
+}
+
+function loadProjects() {
+  return apiGet('/api/projects').then(function (res) {
+    state.projects = res.projects;
+    state.projectsLoaded = true;
+  }).catch(function () {
+    state.projectsLoaded = true;
+  });
+}
+
+function selectProject(slug) {
+  // Every tracked entity has its own separate database, so ids are not shared across
+  // projects -- clear every bit of the previous project's findings/selection state,
+  // not just the overview, so nothing stale (a selected row, an active report) can be
+  // mistaken for something in the newly-selected project.
+  state.projectSlug = slug;
+  state.view = 'results';
+  state.resultsTab = 'overview';
+  state.sidebarOpen = false;
+  state.overview = null;
+  state.findings = [];
+  state.findingsTotal = 0;
+  state.findingsPage = 1;
+  state.selectedFindingIds = [];
+  state.statusFilter = 'all';
+  state.indicatorFilter = 'all';
+  state.reviewFilter = 'all';
+  state.activeFindingId = null;
+  state.activeDocument = null;
+  try { localStorage.setItem(LAST_PROJECT_KEY, slug); } catch (e) { /* private mode etc. */ }
+  render();
+  scrollToTop();
+  loadOverview().then(render).catch(function (err) { state.toast = err.message; render(); });
+}
+
+function toggleProjectHistory(slug) {
+  if (state.expandedProjectSlug === slug) {
+    state.expandedProjectSlug = null;
+    state.expandedRuns = null;
+    render();
+    return;
+  }
+  state.expandedProjectSlug = slug;
+  state.expandedRuns = null;
+  render();
+  apiGet('/api/projects/' + slug + '/runs').then(function (res) {
+    if (state.expandedProjectSlug !== slug) return; // analyst moved on before this resolved
+    state.expandedRuns = res.runs;
+    render();
+  }).catch(function () {
+    if (state.expandedProjectSlug !== slug) return;
+    state.expandedRuns = [];
+    render();
+  });
+}
+
+function bindSidebarEvents() {
+  var newSearchBtn = document.getElementById('btn-new-search');
+  if (newSearchBtn) newSearchBtn.onclick = function () {
+    state.projectSlug = null;
+    state.view = 'search';
+    state.sidebarOpen = false;
+    render();
+    scrollToTop();
+  };
+  document.querySelectorAll('.sidebar-entity-row').forEach(function (btn) {
+    btn.onclick = function () { selectProject(btn.dataset.slug); };
+  });
+  document.querySelectorAll('.sidebar-entity-expand').forEach(function (btn) {
+    btn.onclick = function (e) { e.stopPropagation(); toggleProjectHistory(btn.dataset.slug); };
+  });
+  var scrim = document.getElementById('sidebar-scrim');
+  if (scrim) scrim.onclick = function () { state.sidebarOpen = false; render(); };
+  var toggle = document.getElementById('btn-toggle-sidebar');
+  if (toggle) toggle.onclick = function () { state.sidebarOpen = !state.sidebarOpen; render(); };
 }
 
 /* ---------- search view ---------- */
@@ -150,12 +349,12 @@ function renderTopBar() {
 function renderSearchView() {
   var aliasChips = state.aliases.map(function (a, i) {
     return '<span style="display:inline-flex;align-items:center;gap:6px;background:var(--surface-alt);border:1px solid var(--border);border-radius:999px;padding:6px 8px 6px 14px;font-size:14px;">' +
-      esc(a) + '<button class="icon-btn remove-alias" data-index="' + i + '" style="width:20px;height:20px;">' + icon('x') + '</button></span>';
+      esc(a) + '<button class="icon-btn remove-alias" data-index="' + i + '" aria-label="Remove alias ' + esc(a) + '" style="width:20px;height:20px;">' + icon('x') + '</button></span>';
   }).join('');
 
   var indicatorRows = state.indicators.map(function (ind, i) {
     return '<div style="position:relative;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:16px 44px 16px 16px;">' +
-      '<button class="icon-btn remove-indicator" data-index="' + i + '" style="position:absolute;top:12px;right:12px;width:24px;height:24px;">' + icon('x') + '</button>' +
+      '<button class="icon-btn remove-indicator" data-index="' + i + '" aria-label="Remove indicator ' + (i + 1) + '" style="position:absolute;top:12px;right:12px;width:24px;height:24px;">' + icon('x') + '</button>' +
       '<input type="text" class="indicator-name" data-index="' + i + '" value="' + esc(ind.name) + '" placeholder="Indicator name, e.g. Leadership" style="margin-bottom:8px;font-size:15px;font-weight:600;background:#FDFBF6;">' +
       '<textarea class="indicator-desc" data-index="' + i + '" rows="2" placeholder="What counts as evidence for this indicator?" style="background:#FDFBF6;">' + esc(ind.description) + '</textarea>' +
     '</div>';
@@ -177,15 +376,29 @@ function renderSearchView() {
     (!isTimeframeValid() ? '<p style="font-size:13px;color:var(--overstated-fg);margin:0 0 8px;">Enter both a start and end date to continue.</p>' : '')
   ) : '';
 
-  var valid = isTimeframeValid();
+  var valid = isTimeframeValid() && hasValidIndicators();
   var errorBlock = state.submitError ? '<div class="error-banner">' + esc(state.submitError) + '</div>' : '';
   var jobBlock = state.jobActive ? '<p style="font-size:14px;color:var(--ink-muted);">' + esc(state.jobMessage) + '</p>' : '';
+  var showProgressiveBanner = state.jobActive && state.jobProgress &&
+    PAST_RELEVANCE_STAGES.indexOf(state.jobProgress.stage) !== -1;
+  var progressiveBanner = showProgressiveBanner
+    ? '<div class="progressive-banner" id="btn-review-while-running">Some findings are ready — review while this finishes →</div>'
+    : '';
+  // Only offered while the form is genuinely untouched -- a one-click way to see a
+  // real example without that example ever being the form's own default, submittable
+  // state.
+  var showLoadExample = !state.groupName && !state.aliases.length && !state.indicators.length;
+  var loadExampleBlock = showLoadExample
+    ? '<button id="btn-load-example" class="ghost-btn" style="margin-bottom:24px;">' + icon('plus') + ' Load example project</button>'
+    : '';
 
   return (
     '<div class="page narrow"><div style="width:100%;max-width:720px;">' +
       '<h1 style="font-size:34px;font-weight:700;margin:0 0 8px;">Start a new search</h1>' +
       '<p style="font-size:15px;color:var(--ink-muted);line-height:1.6;margin:0 0 32px;">Enter the group you\'re researching and the indicators you want Triage to look for. Triage will search recent press coverage, pull out grounded findings, and flag anything that overreaches.</p>' +
       errorBlock +
+      progressiveBanner +
+      loadExampleBlock +
 
       '<div style="margin-bottom:28px;"><label class="field-label">Group</label>' +
         '<input type="text" id="group-name" value="' + esc(state.groupName) + '" placeholder="e.g. Sinaloa Cartel"></div>' +
@@ -198,6 +411,9 @@ function renderSearchView() {
       '<div style="margin-bottom:12px;"><label class="field-label" style="margin-bottom:4px;">Indicators</label>' +
         '<p style="margin:0;font-size:13px;color:var(--ink-muted);">What do you want to know about this group? Add as many as you need.</p></div>' +
       '<div style="display:flex;flex-direction:column;gap:12px;margin-bottom:14px;">' + indicatorRows + '</div>' +
+      (!hasValidIndicators()
+        ? '<p style="font-size:13px;color:var(--overstated-fg);margin:0 0 14px;">Add at least one indicator with a name and description to continue.</p>'
+        : '') +
       '<button id="btn-add-indicator" class="ghost-btn" style="margin-bottom:36px;">' + icon('plus') + ' Add indicator</button>' +
 
       '<div style="margin-bottom:12px;"><label class="field-label" style="margin-bottom:4px;">Timeframe</label>' +
@@ -272,6 +488,11 @@ function renderOverviewTab(ov) {
   );
 }
 
+function reviewLabelFor(f) {
+  if (f.review_status === 'confirmed' && f.review_source === 'auto_rule') return 'Confirmed (auto)';
+  return f.review_status.charAt(0).toUpperCase() + f.review_status.slice(1);
+}
+
 function renderFindingsTab() {
   function chipRow(idPrefix, options, current, extra) {
     return '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;">' + options.map(function (o) {
@@ -287,40 +508,83 @@ function renderFindingsTab() {
   );
 
   var statusOptions = [
-    { value: 'all', label: 'All (' + state.findings.length + ')' },
-    { value: 'supported', label: 'Supported (' + state.findings.filter(function (f) { return f.verification_status === 'supported'; }).length + ')' },
-    { value: 'overstated', label: 'Overstated (' + state.findings.filter(function (f) { return f.verification_status === 'overstated'; }).length + ')' },
-    { value: 'unsupported', label: 'Unsupported (' + state.findings.filter(function (f) { return f.verification_status === 'unsupported'; }).length + ')' }
+    { value: 'all', label: 'All' }, { value: 'supported', label: 'Supported' },
+    { value: 'overstated', label: 'Overstated' }, { value: 'unsupported', label: 'Unsupported' }
   ];
   var reviewOptions = [
     { value: 'all', label: 'All' }, { value: 'unreviewed', label: 'Unreviewed' },
-    { value: 'confirmed', label: 'Confirmed' }, { value: 'dismissed', label: 'Dismissed' }
+    { value: 'confirmed', label: 'Confirmed' }, { value: 'auto_confirmed', label: 'Auto-confirmed' },
+    { value: 'dismissed', label: 'Dismissed' }
   ];
+  var sortOptions = [
+    { value: 'needs_review_first', label: 'Needs review first' },
+    { value: 'default', label: 'Default order' }
+  ];
+
+  var allOnPageSelected = state.findings.length > 0 &&
+    state.findings.every(function (f) { return state.selectedFindingIds.indexOf(f.id) !== -1; });
 
   var rows = state.findings.map(function (f) {
     var sc = STATUS_COLORS[f.verification_status] || STATUS_COLORS.supported;
     var rc = REVIEW_COLORS[f.review_status] || REVIEW_COLORS.unreviewed;
+    var checked = state.selectedFindingIds.indexOf(f.id) !== -1;
     return '<tr class="finding-row" data-id="' + f.id + '">' +
-      '<td style="width:18px;"><span class="review-dot" style="background:' + rc.fg + ';"></span></td>' +
+      '<td style="width:22px;"><input type="checkbox" class="row-select" data-id="' + f.id + '" aria-label="Select finding"' + (checked ? ' checked' : '') + '></td>' +
       '<td style="width:150px;font-size:13px;color:var(--ink-muted);">' + esc(f.indicator) + '</td>' +
       '<td><p class="finding-assessment">' + esc(f.assessment) + '</p><p class="finding-quote">&ldquo;' + esc(f.evidence_quote.slice(0, 110)) + (f.evidence_quote.length > 110 ? '…' : '') + '&rdquo;</p></td>' +
       '<td style="width:110px;"><span class="status-pill" style="background:' + sc.bg + ';color:' + sc.fg + ';">' + f.verification_status.charAt(0).toUpperCase() + f.verification_status.slice(1) + '</span></td>' +
+      '<td style="width:140px;"><span class="status-pill" style="background:' + rc.bg + ';color:' + rc.fg + ';">' + esc(reviewLabelFor(f)) + '</span></td>' +
       '<td style="width:190px;font-size:13px;color:var(--accent);text-decoration:underline;">' + esc(f.filename) + '</td>' +
     '</tr>';
   }).join('');
+
+  var totalPages = Math.max(1, Math.ceil(state.findingsTotal / state.findingsPageSize));
+  var pagination =
+    '<div style="display:flex;align-items:center;justify-content:space-between;margin:14px 0 0;">' +
+      '<span style="font-size:12px;color:var(--ink-faint);">Page ' + state.findingsPage + ' of ' + totalPages +
+        ' &middot; ' + state.findingsTotal + ' finding' + (state.findingsTotal === 1 ? '' : 's') + '</span>' +
+      '<div class="pager">' +
+        '<button id="btn-findings-prev-page" class="icon-btn" aria-label="Previous page" style="width:30px;height:30px;opacity:' +
+          (state.findingsPage > 1 ? '1' : '0.4') + ';cursor:' + (state.findingsPage > 1 ? 'pointer' : 'default') + ';">' + icon('back') + '</button>' +
+        '<button id="btn-findings-next-page" class="icon-btn" aria-label="Next page" style="width:30px;height:30px;opacity:' +
+          (state.findingsPage < totalPages ? '1' : '0.4') + ';cursor:' + (state.findingsPage < totalPages ? 'pointer' : 'default') + ';">' + icon('forward') + '</button>' +
+      '</div>' +
+    '</div>';
+
+  var bulkBar = state.selectedFindingIds.length ? (
+    '<div class="bulk-bar">' +
+      '<span>' + state.selectedFindingIds.length + ' selected</span>' +
+      '<button id="btn-bulk-confirm" class="secondary-btn">' + icon('check') + ' Confirm selected</button>' +
+      '<button id="btn-bulk-dismiss" class="secondary-btn">' + icon('x') + ' Dismiss selected</button>' +
+      '<button id="btn-bulk-clear" class="ghost-btn">Clear selection</button>' +
+    '</div>'
+  ) : '';
+
+  var autoTriageBar = state.autoTriageCount > 0 ? (
+    '<div style="margin-bottom:16px;">' +
+      '<button id="btn-auto-triage" class="secondary-btn"' + (state.autoTriageBusy ? ' disabled' : '') + '>' +
+        (state.autoTriageBusy ? 'Auto-confirming…' :
+          ('Auto-confirm ' + state.autoTriageCount + ' high-confidence finding' + (state.autoTriageCount === 1 ? '' : 's'))) +
+      '</button>' +
+      '<span style="font-size:12px;color:var(--ink-faint);margin-left:10px;">Exact quote match + independently supported verdict. Always reviewable and reversible.</span>' +
+    '</div>'
+  ) : '';
 
   return (
     chipRow('status-chip', statusOptions, state.statusFilter) +
     chipRow('indicator-chip', indicatorOptions, state.indicatorFilter) +
     chipRow('review-chip', reviewOptions, state.reviewFilter) +
-    '<p style="font-size:12px;font-style:italic;color:var(--ink-faint);margin:0 0 22px;">Showing ' + state.findings.length + ' finding' + (state.findings.length === 1 ? '' : 's') + '.</p>' +
+    chipRow('sort-chip', sortOptions, state.findingsSort) +
+    autoTriageBar +
+    bulkBar +
     '<div style="margin-bottom:20px;">' +
       '<label class="field-label" style="display:inline-block;margin-right:8px;">Add your own reports</label>' +
       '<input type="file" id="upload-input" multiple accept=".pdf,.txt,.md" style="font-size:13px;">' +
       (state.uploadBusy ? '<span style="font-size:13px;color:var(--ink-muted);margin-left:8px;">Processing…</span>' : '') +
     '</div>' +
-    '<table class="findings"><thead><tr><th></th><th>Indicator</th><th>Finding</th><th>Verification</th><th>Source</th></tr></thead>' +
-    '<tbody>' + (rows || '<tr><td colspan="5" style="padding:20px;color:var(--ink-faint);">No findings match these filters.</td></tr>') + '</tbody></table>'
+    '<table class="findings"><thead><tr><th><input type="checkbox" id="select-all-page" aria-label="Select all on this page"' + (allOnPageSelected ? ' checked' : '') + '></th><th>Indicator</th><th>Finding</th><th>Verification</th><th>Review</th><th>Source</th></tr></thead>' +
+    '<tbody>' + (rows || '<tr><td colspan="6" style="padding:20px;color:var(--ink-faint);">No findings match these filters.</td></tr>') + '</tbody></table>' +
+    pagination
   );
 }
 
@@ -366,9 +630,9 @@ function renderReportView() {
       '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:24px;">' +
         '<button id="btn-back-results" class="ghost-btn" style="padding:0;">' + icon('back') + ' Back to results</button>' +
         '<div class="pager">' +
-          '<button id="btn-prev" class="icon-btn" style="opacity:' + (hasPrev ? '1' : '0.4') + ';cursor:' + (hasPrev ? 'pointer' : 'default') + ';">' + icon('back') + '</button>' +
+          '<button id="btn-prev" class="icon-btn" aria-label="Previous finding" style="opacity:' + (hasPrev ? '1' : '0.4') + ';cursor:' + (hasPrev ? 'pointer' : 'default') + ';">' + icon('back') + '</button>' +
           '<span style="font-size:13px;color:var(--ink-muted);padding:0 4px;">Finding ' + (pos + 1) + ' of ' + ids.length + '</span>' +
-          '<button id="btn-next" class="icon-btn" style="cursor:pointer;">' + icon('forward') + '</button>' +
+          '<button id="btn-next" class="icon-btn" aria-label="Next finding" style="cursor:pointer;">' + icon('forward') + '</button>' +
         '</div>' +
       '</div>' +
       '<div class="report-grid">' +
@@ -389,8 +653,13 @@ function renderReportView() {
             '<p style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--ink-faint);margin:0 0 10px;">Your review</p>' +
             '<textarea id="review-note" rows="3" placeholder="Add a note for your own review (optional)" style="margin-bottom:12px;font-size:13px;background:#FDFBF6;">' + esc(f.review_note) + '</textarea>' +
             '<div style="display:flex;gap:8px;">' +
-              '<button id="btn-confirm" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:9px 10px;font-size:13px;font-weight:600;border-radius:4px;cursor:pointer;border:1px solid ' + (confirmActive ? REVIEW_COLORS.confirmed.fg : '#D9CFBC') + ';background:' + (confirmActive ? REVIEW_COLORS.confirmed.bg : '#fff') + ';color:' + (confirmActive ? REVIEW_COLORS.confirmed.fg : 'var(--ink-muted)') + ';">' + icon('check') + ' Confirm &amp; ' + nextLabel + '</button>' +
-              '<button id="btn-dismiss" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:9px 10px;font-size:13px;font-weight:600;border-radius:4px;cursor:pointer;border:1px solid ' + (dismissActive ? REVIEW_COLORS.dismissed.fg : '#D9CFBC') + ';background:' + (dismissActive ? REVIEW_COLORS.dismissed.bg : '#fff') + ';color:' + (dismissActive ? REVIEW_COLORS.dismissed.fg : 'var(--ink-muted)') + ';">' + icon('x') + ' Dismiss &amp; ' + nextLabel + '</button>' +
+              // Confirm carries the same button-primary weight DESIGN.md itself names
+              // ("Confirm & next" is its own example) whenever a decision hasn't been
+              // made yet -- the one filled Ledger Navy action on this screen, not the
+              // system's weakest tertiary style. Once confirmed, it switches to the
+              // brighter analyst-decision green like every other confirmed state.
+              '<button id="btn-confirm" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:9px 10px;font-size:13px;font-weight:600;border-radius:4px;cursor:pointer;border:1px solid ' + (confirmActive ? REVIEW_COLORS.confirmed.fg : 'var(--accent)') + ';background:' + (confirmActive ? REVIEW_COLORS.confirmed.bg : 'var(--accent)') + ';color:' + (confirmActive ? REVIEW_COLORS.confirmed.fg : '#fff') + ';">' + icon('check') + ' Confirm &amp; ' + nextLabel + '<span class="key-hint">C</span></button>' +
+              '<button id="btn-dismiss" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:9px 10px;font-size:13px;font-weight:600;border-radius:4px;cursor:pointer;border:1px solid ' + (dismissActive ? REVIEW_COLORS.dismissed.fg : 'var(--accent)') + ';background:' + (dismissActive ? REVIEW_COLORS.dismissed.bg : '#fff') + ';color:' + (dismissActive ? REVIEW_COLORS.dismissed.fg : 'var(--accent)') + ';">' + icon('x') + ' Dismiss &amp; ' + nextLabel + '<span class="key-hint">D</span></button>' +
             '</div>' +
           '</div>' +
         '</div>' +
@@ -415,14 +684,21 @@ function submitSearch() {
     timeframe: currentTimeframePayload()
   }).then(function (res) {
     state.projectSlug = res.project;
+    state.jobProgress = null;
     try { localStorage.setItem(LAST_PROJECT_KEY, res.project); } catch (e) { /* private mode etc. */ }
+    loadProjects().then(render); // the sidebar picks up the new/updated entity right away
     pollJob(res.job_id, function () {
       state.jobActive = false;
-      loadOverview().then(function () {
-        state.view = 'results';
-        state.resultsTab = 'overview';
+      state.jobProgress = null;
+      Promise.all([loadOverview(), loadProjects()]).then(function () {
+        // If the analyst already jumped ahead via the progressive-results banner,
+        // don't yank them back to Overview -- just let the data refresh quietly.
+        if (state.view === 'search') {
+          state.view = 'results';
+          state.resultsTab = 'overview';
+          scrollToTop();
+        }
         render();
-        scrollToTop();
       });
     });
   }).catch(function (err) {
@@ -436,13 +712,22 @@ function pollJob(jobId, onDone) {
   var handle = setInterval(function () {
     apiGet('/api/jobs/' + jobId).then(function (job) {
       state.jobMessage = job.message || '';
+      state.jobProgress = job.progress || null;
       if (job.status === 'done') {
         clearInterval(handle);
         onDone();
       } else if (job.status === 'error') {
         clearInterval(handle);
         state.jobActive = false;
-        state.submitError = job.error || 'The search failed.';
+        state.jobProgress = null;
+        var message = job.error || 'The search failed.';
+        // submitError only ever renders on the search screen -- but the analyst may
+        // have already followed the progressive-results banner into the results view
+        // before this run failed. A failed run is itself a flagged finding and must
+        // stay visible regardless of which screen they're on, so it also goes to the
+        // toast, which renders on every view.
+        state.submitError = message;
+        state.toast = message;
         render();
       } else {
         render();
@@ -462,9 +747,27 @@ function loadFindings() {
   if (state.statusFilter !== 'all') params.set('verification', state.statusFilter);
   if (state.indicatorFilter !== 'all') params.set('indicator', state.indicatorFilter);
   if (state.reviewFilter !== 'all') params.set('review', state.reviewFilter);
+  params.set('sort', state.findingsSort);
+  params.set('page', state.findingsPage);
+  params.set('page_size', state.findingsPageSize);
   return apiGet('/api/projects/' + state.projectSlug + '/findings?' + params.toString()).then(function (res) {
     state.findings = res.findings;
+    state.findingsTotal = res.total;
+    state.selectedFindingIds = [];
   });
+}
+
+function loadAutoTriagePreview() {
+  return apiGet('/api/projects/' + state.projectSlug + '/findings/auto-triage').then(function (res) {
+    state.autoTriageCount = res.count;
+  });
+}
+
+// Re-fetches both the current page of findings and the auto-triage preview count --
+// call this whenever a filter, sort, or bulk/auto-triage action might have changed
+// either. Plain page-to-page navigation only needs loadFindings().
+function refreshFindings() {
+  return Promise.all([loadFindings(), loadAutoTriagePreview()]);
 }
 
 function openFinding(id) {
@@ -485,14 +788,21 @@ function openFinding(id) {
   });
 }
 
+function backToResults() {
+  state.view = 'results';
+  scrollToTop();
+  // The findings tab may have been left showing an unpaginated/stale list (e.g. a
+  // source-row jump loads every finding to locate one by filename) -- always refetch
+  // the properly paginated/filtered/sorted page on the way back in.
+  if (state.resultsTab === 'findings') { refreshFindings().then(render); } else { render(); }
+}
+
 function goToOffset(delta) {
   var ids = filteredFindingIds();
   var pos = ids.indexOf(state.activeFindingId);
   var next = pos + delta;
   if (next < 0 || next >= ids.length) {
-    state.view = 'results';
-    render();
-    scrollToTop();
+    backToResults();
     return;
   }
   openFinding(ids[next]);
@@ -525,7 +835,7 @@ function uploadFiles(fileList) {
   apiPostForm('/api/projects/' + state.projectSlug + '/reports', fd).then(function (res) {
     pollJob(res.job_id, function () {
       state.uploadBusy = false;
-      Promise.all([loadOverview(), loadFindings()]).then(render);
+      Promise.all([loadOverview(), refreshFindings(), loadProjects()]).then(render);
     });
   }).catch(function (err) {
     state.uploadBusy = false;
@@ -540,14 +850,9 @@ function bindEvents() {
   var q = function (sel) { return app.querySelector(sel); };
   var qa = function (sel) { return app.querySelectorAll(sel); };
 
-  var newSearchBtn = q('#btn-new-search');
-  if (newSearchBtn) newSearchBtn.onclick = function () {
-    state.view = 'search';
-    render();
-    scrollToTop();
-  };
-
   if (state.view === 'search') {
+    var loadExampleBtn = q('#btn-load-example');
+    if (loadExampleBtn) loadExampleBtn.onclick = loadExampleProject;
     q('#group-name').oninput = function (e) { state.groupName = e.target.value; };
     q('#alias-input').oninput = function (e) { state.aliasInput = e.target.value; };
     q('#alias-input').onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); addAlias(); } };
@@ -573,6 +878,16 @@ function bindEvents() {
     if (cs) cs.oninput = function (e) { state.customStart = e.target.value; render(); };
     if (ce) ce.oninput = function (e) { state.customEnd = e.target.value; render(); };
     q('#btn-submit-search').onclick = submitSearch;
+    var reviewWhileRunning = q('#btn-review-while-running');
+    if (reviewWhileRunning) reviewWhileRunning.onclick = function () {
+      loadOverview().then(function () {
+        state.view = 'results';
+        state.resultsTab = 'findings';
+        state.findingsPage = 1;
+        refreshFindings().then(render);
+        scrollToTop();
+      });
+    };
   }
 
   if (state.view === 'results') {
@@ -580,7 +895,7 @@ function bindEvents() {
       btn.onclick = function () {
         state.resultsTab = btn.dataset.tab;
         scrollToTop();
-        if (btn.dataset.tab === 'findings') { loadFindings().then(render); } else { render(); }
+        if (btn.dataset.tab === 'findings') { state.findingsPage = 1; refreshFindings().then(render); } else { render(); }
       };
     });
     q('#btn-export').onclick = doExport;
@@ -590,22 +905,26 @@ function bindEvents() {
         card.onclick = function () {
           state.resultsTab = 'findings';
           state.indicatorFilter = card.dataset.slug;
-          loadFindings().then(render);
+          state.findingsPage = 1;
+          refreshFindings().then(render);
           scrollToTop();
         };
       });
       qa('.open-source').forEach(function (row) {
         row.onclick = function () {
-          apiGet('/api/projects/' + state.projectSlug + '/findings').then(function (res) {
+          // Deliberately unpaginated: this looks up one finding by filename across
+          // the whole project, not a page of results.
+          apiGet('/api/projects/' + state.projectSlug + '/findings?page_size=1000000').then(function (res) {
             var match = res.findings.find(function (f) { return f.filename === row.dataset.filename; });
             state.findings = res.findings;
+            state.findingsTotal = res.total;
             if (match) openFinding(match.id);
           });
         };
       });
       var startBtn = q('#btn-start-reviewing');
       if (startBtn) startBtn.onclick = function () {
-        state.statusFilter = 'all'; state.indicatorFilter = 'all'; state.reviewFilter = 'all';
+        state.statusFilter = 'all'; state.indicatorFilter = 'all'; state.reviewFilter = 'all'; state.findingsPage = 1;
         loadFindings().then(function () {
           var unreviewed = state.findings.find(function (f) { return f.review_status === 'unreviewed'; });
           openFinding(unreviewed ? unreviewed.id : (state.findings[0] && state.findings[0].id));
@@ -614,10 +933,51 @@ function bindEvents() {
     }
 
     if (state.resultsTab === 'findings') {
-      qa('.status-chip').forEach(function (btn) { btn.onclick = function () { state.statusFilter = btn.dataset.value; loadFindings().then(render); }; });
-      qa('.indicator-chip').forEach(function (btn) { btn.onclick = function () { state.indicatorFilter = btn.dataset.value; loadFindings().then(render); }; });
-      qa('.review-chip').forEach(function (btn) { btn.onclick = function () { state.reviewFilter = btn.dataset.value; loadFindings().then(render); }; });
+      qa('.status-chip').forEach(function (btn) { btn.onclick = function () { state.statusFilter = btn.dataset.value; state.findingsPage = 1; refreshFindings().then(render); }; });
+      qa('.indicator-chip').forEach(function (btn) { btn.onclick = function () { state.indicatorFilter = btn.dataset.value; state.findingsPage = 1; refreshFindings().then(render); }; });
+      qa('.review-chip').forEach(function (btn) { btn.onclick = function () { state.reviewFilter = btn.dataset.value; state.findingsPage = 1; refreshFindings().then(render); }; });
+      qa('.sort-chip').forEach(function (btn) { btn.onclick = function () { state.findingsSort = btn.dataset.value; state.findingsPage = 1; loadFindings().then(render); }; });
       qa('.finding-row').forEach(function (tr) { tr.onclick = function () { openFinding(+tr.dataset.id); }; });
+
+      qa('.row-select').forEach(function (cb) {
+        cb.onclick = function (e) { e.stopPropagation(); };
+        cb.onchange = function () {
+          var id = +cb.dataset.id;
+          var idx = state.selectedFindingIds.indexOf(id);
+          if (cb.checked && idx === -1) state.selectedFindingIds.push(id);
+          if (!cb.checked && idx !== -1) state.selectedFindingIds.splice(idx, 1);
+          render();
+        };
+      });
+      var selectAll = q('#select-all-page');
+      if (selectAll) {
+        selectAll.onclick = function (e) { e.stopPropagation(); };
+        selectAll.onchange = function () {
+          state.findings.forEach(function (f) {
+            var idx = state.selectedFindingIds.indexOf(f.id);
+            if (selectAll.checked && idx === -1) state.selectedFindingIds.push(f.id);
+            if (!selectAll.checked && idx !== -1) state.selectedFindingIds.splice(idx, 1);
+          });
+          render();
+        };
+      }
+
+      var bulkConfirm = q('#btn-bulk-confirm'), bulkDismiss = q('#btn-bulk-dismiss'), bulkClear = q('#btn-bulk-clear');
+      if (bulkConfirm) bulkConfirm.onclick = function () { bulkSetReview('confirmed'); };
+      if (bulkDismiss) bulkDismiss.onclick = function () { bulkSetReview('dismissed'); };
+      if (bulkClear) bulkClear.onclick = function () { state.selectedFindingIds = []; render(); };
+
+      var autoTriageBtn = q('#btn-auto-triage');
+      if (autoTriageBtn) autoTriageBtn.onclick = applyAutoTriage;
+
+      var prevPage = q('#btn-findings-prev-page');
+      if (prevPage) prevPage.onclick = function () { if (state.findingsPage > 1) { state.findingsPage -= 1; loadFindings().then(render); } };
+      var nextPage = q('#btn-findings-next-page');
+      if (nextPage) nextPage.onclick = function () {
+        var totalPages = Math.max(1, Math.ceil(state.findingsTotal / state.findingsPageSize));
+        if (state.findingsPage < totalPages) { state.findingsPage += 1; loadFindings().then(render); }
+      };
+
       var uploadInput = q('#upload-input');
       if (uploadInput) uploadInput.onchange = function (e) { uploadFiles(e.target.files); };
     }
@@ -625,7 +985,7 @@ function bindEvents() {
 
   if (state.view === 'report') {
     var backBtn = q('#btn-back-results');
-    if (backBtn) backBtn.onclick = function () { state.view = 'results'; render(); scrollToTop(); };
+    if (backBtn) backBtn.onclick = backToResults;
     var prevBtn = q('#btn-prev'), nextBtn = q('#btn-next');
     if (prevBtn) prevBtn.onclick = function () { goToOffset(-1); };
     if (nextBtn) nextBtn.onclick = function () { goToOffset(1); };
@@ -635,12 +995,57 @@ function bindEvents() {
   }
 }
 
+function bulkSetReview(status) {
+  var ids = state.selectedFindingIds.slice();
+  if (!ids.length) return;
+  apiPost('/api/projects/' + state.projectSlug + '/findings/bulk-review', { ids: ids, status: status, note: '' })
+    .then(function () { return refreshFindings(); })
+    .then(render)
+    .catch(function (err) { state.toast = err.message; render(); });
+}
+
+function applyAutoTriage() {
+  state.autoTriageBusy = true;
+  render();
+  apiPost('/api/projects/' + state.projectSlug + '/findings/auto-triage')
+    .then(function (res) {
+      state.autoTriageBusy = false;
+      state.toast = 'Auto-confirmed ' + res.count + ' finding' + (res.count === 1 ? '' : 's') + '.';
+      return refreshFindings();
+    })
+    .then(render)
+    .catch(function (err) {
+      state.autoTriageBusy = false;
+      state.toast = err.message;
+      render();
+    });
+}
+
+// j/k or arrow keys step through the report reader; c/d confirm/dismiss -- the same
+// actions the on-screen pager and buttons already trigger, just reachable without a
+// mouse. Bound once on document (not per-render, unlike the innerHTML-scoped
+// listeners above) so it survives every re-render without stacking duplicates.
+function handleGlobalKeydown(e) {
+  if (state.view !== 'report') return;
+  var tag = (e.target && e.target.tagName || '').toLowerCase();
+  if (tag === 'textarea' || tag === 'input') return;
+  if (e.key === 'j' || e.key === 'ArrowRight') { e.preventDefault(); goToOffset(1); }
+  else if (e.key === 'k' || e.key === 'ArrowLeft') { e.preventDefault(); goToOffset(-1); }
+  else if (e.key === 'c' || e.key === 'C') { e.preventDefault(); setReview('confirmed'); }
+  else if (e.key === 'd' || e.key === 'D') { e.preventDefault(); setReview('dismissed'); }
+  else if (e.key === 'Escape') { e.preventDefault(); backToResults(); }
+}
+document.addEventListener('keydown', handleGlobalKeydown);
+
 function addAlias() {
   var text = state.aliasInput.trim();
   if (!text) return;
-  state.aliases.push(text);
+  var isDuplicate = state.aliases.some(function (a) { return a.toLowerCase() === text.toLowerCase(); });
+  if (!isDuplicate) state.aliases.push(text);
   state.aliasInput = '';
   render();
+  var el = document.getElementById('alias-input');
+  if (el) el.focus();
 }
 
 /* ---------- boot ---------- */
@@ -648,6 +1053,8 @@ function addAlias() {
 var LAST_PROJECT_KEY = 'triage_last_project';
 
 function boot() {
+  loadProjects().then(render);
+
   var lastSlug = null;
   try { lastSlug = localStorage.getItem(LAST_PROJECT_KEY); } catch (e) { /* private mode etc. */ }
 
