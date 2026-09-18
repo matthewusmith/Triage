@@ -291,6 +291,56 @@ def build_summary_user_message(entity_name: str, indicator_name: str, findings: 
     ]
 
 
+# --- Chat: ad-hoc Q&A over an entity's retrieved reports -------------------------------
+
+_CHAT_SYSTEM_TEXT = """You are helping a researcher who is tracking the entity/indicator taxonomy below. \
+You will be shown the full text of every report Triage has retrieved for this entity. The researcher \
+will ask you questions about these reports -- often things that don't map neatly onto one of their \
+configured indicators, like whether a report mentions activity in a particular place or involving a \
+particular actor.
+
+## Entity
+{entity_line}
+
+## Indicators the researcher is otherwise tracking (for context only -- do not limit your answers to these)
+{indicator_list}
+
+## Instructions
+
+- Answer ONLY using the reports provided below. Never use outside knowledge to fill a gap, even if you \
+believe you know the answer -- the researcher needs to know what these specific reports do and don't say.
+- When you state something the reports support, cite the filename it came from in square brackets, e.g. \
+[tavily-abc123.txt].
+- If the reports don't address the question, say so plainly rather than speculating or hedging around it.
+- Be concise -- this is a working conversation, not a report.{truncation_note}"""
+
+_CHAT_TRUNCATION_NOTE = (
+    "\n\n## Note\nThis entity has more retrieved reports than fit in this conversation. You are seeing "
+    "only the most recently retrieved ones -- say so if a question seems like it might be answered by an "
+    "older report you don't have."
+)
+
+
+def build_chat_system_prompt(
+    config: ProjectConfig, entity_name: str, documents: list[Document], *, truncated: bool = False
+) -> list[dict]:
+    entity = next((e for e in config.entities if e.name == entity_name), None)
+    alias_note = f" (aliases: {', '.join(entity.aliases)})" if entity and entity.aliases else ""
+    entity_line = f"{entity_name}{alias_note}"
+
+    text = _CHAT_SYSTEM_TEXT.format(
+        entity_line=entity_line,
+        indicator_list=_indicator_list_text(config),
+        truncation_note=_CHAT_TRUNCATION_NOTE if truncated else "",
+    )
+    if not documents:
+        return [_cached_text_block(text)]
+
+    doc_blocks = [_document_block(doc) for doc in documents]
+    doc_blocks[-1] = _cached_text_block(doc_blocks[-1]["text"])
+    return [{"type": "text", "text": text}, *doc_blocks]
+
+
 def build_summary_tool() -> dict:
     return {
         "name": SUMMARY_TOOL_NAME,

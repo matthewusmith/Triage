@@ -30,6 +30,8 @@ from triage.ingestion.tavily_search import (
     parse_report_header,
     resolve_date_params,
 )
+from triage.llm.client import LLMCallFailure, get_client, request_chat_reply
+from triage.llm.prompts import build_chat_system_prompt
 from triage.webapp import jobs
 from triage.webapp.projects import (
     ensure_project_dir,
@@ -122,13 +124,19 @@ def create_app(projects_root: Path) -> Flask:
             with TriageStore(db_path) as store:
                 counts = store.summary_counts()
                 runs = store.list_search_runs(entity_name=entity.name)
-            last_run = runs[0] if runs else None
+                # Projects ingested before search_runs existed have no run row at all,
+                # and a run interrupted mid-job (e.g. the app was killed) leaves a
+                # completed_at of None despite the entity plainly having results --
+                # either way, fall back to the newest document's ingestion time rather
+                # than reading as "never searched".
+                last_run = runs[0] if runs else None
+                last_searched_at = (last_run["completed_at"] if last_run else None) or store.latest_ingested_at()
             entries.append({
                 "slug": entry.name,
                 "name": entity.name,
                 "aliases": entity.aliases,
                 "indicators": [prettify_indicator_name(i.name) for i in config.indicators],
-                "last_searched_at": last_run["completed_at"] if last_run else None,
+                "last_searched_at": last_searched_at,
                 "last_search_status": last_run["status"] if last_run else None,
                 "run_count": len(runs),
                 "datapoints_total": counts["datapoints_total"],
@@ -186,6 +194,7 @@ def create_app(projects_root: Path) -> Flask:
                 indicator_cards.append({
                     "slug": ind.name,
                     "name": prettify_indicator_name(ind.name),
+                    "description": ind.description,
                     "summary": summary_row["summary"] if summary_row else "",
                     "count": len(rows),
                     "supported": supported,
@@ -207,12 +216,25 @@ def create_app(projects_root: Path) -> Flask:
                     }
                 sources[key]["count"] += 1
 
+            runs = store.list_search_runs(entity_name=entity.name)
+            last_run = runs[0] if runs else None
+
         return jsonify({
             "group": entity.name,
             "aliases": entity.aliases,
             "stats": counts,
             "indicators": indicator_cards,
             "sources": sorted(sources.values(), key=lambda s: s["published"], reverse=True),
+            # The most recent Tavily search's timeframe, for the "search criteria"
+            # panel -- None for a project predating search_runs tracking (see
+            # latest_ingested_at's fallback in /api/projects) or one that's only ever
+            # had manual uploads, which deliberately don't add a run row.
+            "last_run": {
+                "time_range": last_run["time_range"],
+                "start_date": last_run["start_date"],
+                "end_date": last_run["end_date"],
+            } if last_run else None,
+            "run_count": len(runs),
         })
 
     # --- findings --------------------------------------------------------------------
@@ -246,6 +268,7 @@ def create_app(projects_root: Path) -> Flask:
         indicator = request.args.get("indicator") or None
         verification = request.args.get("verification") or None
         review = request.args.get("review") or None
+        document_id = request.args.get("document_id", type=int)
         sort = request.args.get("sort") or "default"
         page = max(1, request.args.get("page", 1, type=int))
         page_size = max(1, request.args.get("page_size", DEFAULT_PAGE_SIZE, type=int))
@@ -253,6 +276,7 @@ def create_app(projects_root: Path) -> Flask:
         with TriageStore(db_path) as store:
             filter_kwargs = dict(
                 entity=entity.name, indicator=indicator, review_status=review, verification_status=verification,
+                document_id=document_id,
             )
             total = store.count_datapoints_with_review(**filter_kwargs)
             rows = store.datapoints_with_review(
@@ -340,12 +364,114 @@ def create_app(projects_root: Path) -> Flask:
         doc = load_one(Path(row["filepath"]))
         header = parse_report_header(doc.text, fallback_title=row["filename"])
         return jsonify({
+            "id": row["id"],
             "title": header["title"],
             "source": header["source"],
             "outlet": _outlet_from_url(header["source"]),
             "published": header["published"],
             "body": header["body"],
         })
+
+    # --- chat (ad-hoc Q&A over an entity's own retrieved reports) --------------------
+
+    # Leaves headroom in the context window for conversation history + a real reply,
+    # even against a project whose corpus has grown large over many search runs.
+    CHAT_DOCUMENT_CHAR_BUDGET = 600_000
+
+    def _chat_documents(store: TriageStore) -> tuple[list, bool]:
+        """Loads every successfully-ingested report's full text, most-recently-ingested
+        first, stopping once CHAT_DOCUMENT_CHAR_BUDGET is spent. Returns (documents,
+        truncated) so the caller can tell the model when it isn't seeing everything."""
+        rows = store.ok_documents()
+        documents = []
+        budget = CHAT_DOCUMENT_CHAR_BUDGET
+        for row in rows:
+            if row["char_count"] > budget and documents:
+                return documents, True
+            documents.append(load_one(Path(row["filepath"])))
+            budget -= row["char_count"]
+        return documents, False
+
+    def _chat_citations(store: TriageStore) -> dict:
+        """filename -> {id, title, outlet, published} for every successfully-ingested
+        report, regardless of whether it fit under this turn's char budget -- the model
+        only ever cites a filename it was actually shown, but the frontend resolves
+        that citation into a clickable link against this full index (same title/outlet
+        Overview's "Reports returned" already computes, via the same parse_report_header
+        used there)."""
+        index = {}
+        for row in store.ok_documents():
+            header = parse_report_header(Path(row["filepath"]).read_text(encoding="utf-8"), fallback_title=row["filename"])
+            index[row["filename"]] = {
+                "id": row["id"],
+                "title": header["title"],
+                "outlet": _outlet_from_url(header["source"]),
+                "published": header["published"],
+            }
+        return index
+
+    @app.get("/api/projects/<slug>/chat")
+    def api_chat_history(slug):
+        project_dir = _project_dir(slug)
+        config_path, _, db_path = project_paths(project_dir)
+        config = load_project_config(config_path)
+        entity = config.entities[0]
+        with TriageStore(db_path) as store:
+            rows = store.list_chat_messages(entity.name)
+            citations = _chat_citations(store)
+        return jsonify({
+            "messages": [
+                {"role": r["role"], "content": r["content"], "created_at": r["created_at"]} for r in rows
+            ],
+            "citations": citations,
+        })
+
+    @app.post("/api/projects/<slug>/chat")
+    def api_chat_send(slug):
+        message = ((request.get_json(force=True) or {}).get("message") or "").strip()
+        if not message:
+            return jsonify({"error": "Message is required."}), 400
+
+        project_dir = _project_dir(slug)
+        config_path, _, db_path = project_paths(project_dir)
+        config = load_project_config(config_path)
+        entity = config.entities[0]
+
+        with TriageStore(db_path) as store:
+            store.add_chat_message(entity.name, "user", message)
+            history = store.list_chat_messages(entity.name)
+            documents, truncated = _chat_documents(store)
+
+            system = build_chat_system_prompt(config, entity.name, documents, truncated=truncated)
+            messages = [{"role": r["role"], "content": r["content"]} for r in history]
+
+            try:
+                reply_text, usage = request_chat_reply(
+                    get_client(), model=config.model.name, system=system, messages=messages, label="chat",
+                )
+            except LLMCallFailure as exc:
+                # The analyst's message is already persisted above -- a failed reply
+                # doesn't lose what they asked, just doesn't get an answer yet.
+                return jsonify({"error": str(exc)}), 502
+
+            store.log_llm_call(document_id=None, stage="chat", usage=usage)
+            reply_id = store.add_chat_message(entity.name, "assistant", reply_text)
+            citations = _chat_citations(store)
+
+        return jsonify({
+            "reply": {"id": reply_id, "role": "assistant", "content": reply_text},
+            "citations": citations,
+        })
+
+    @app.post("/api/projects/<slug>/chat/clear")
+    def api_chat_clear(slug):
+        project_dir = _project_dir(slug)
+        config_path, _, db_path = project_paths(project_dir)
+        config = load_project_config(config_path)
+        entity = config.entities[0]
+        with TriageStore(db_path) as store:
+            store.clear_chat(entity.name)
+        return jsonify({"ok": True})
 
     # --- manual report upload --------------------------------------------------------
 

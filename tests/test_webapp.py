@@ -9,8 +9,11 @@ import zipfile
 import pytest
 
 from tests.fake_anthropic import FakeClient
+from triage.db.store import TriageStore
 from triage.ingestion import tavily_search
 from triage.llm.prompts import EXTRACTION_TOOL_NAME, RELEVANCE_TOOL_NAME, SUMMARY_TOOL_NAME, VERIFICATION_TOOL_NAME
+from triage.schema import Datapoint, GroundingStatus, VerificationStatus
+from triage.webapp import app as webapp_app
 from triage.webapp import jobs
 from triage.webapp.app import create_app
 
@@ -128,7 +131,11 @@ def test_full_search_to_export_flow(client, tmp_path):
     assert overview["stats"]["datapoints_total"] == 1
     card = next(c for c in overview["indicators"] if c["slug"] == "financial_health")
     assert card["name"] == "Financial health"
+    assert card["description"] == "Evidence of funding."
     assert "funding partnership" in card["summary"]
+    assert overview["run_count"] == 1
+    assert overview["last_run"]["time_range"] == "month"
+    assert overview["last_run"]["start_date"] is None
     assert len(overview["sources"]) == 1
     assert overview["sources"][0]["outlet"] == "example.com"
 
@@ -177,6 +184,46 @@ def test_findings_response_includes_pagination_metadata(client):
     assert page["page_size"] == 1
     assert page["total"] == 1
     assert len(page["findings"]) == 1
+
+
+def test_findings_can_be_scoped_to_one_document(client, tmp_path):
+    # Seeds two different indicators' findings on the same report -- the report
+    # reader's "other findings in this report" list depends on the findings endpoint
+    # being able to return every finding for one document_id regardless of indicator.
+    resp = _submit_search(client)
+    slug = resp.get_json()["project"]
+    _wait_for_job(client, resp.get_json()["job_id"])
+
+    document_id = client.get(f"/api/projects/{slug}/findings").get_json()["findings"][0]["document_id"]
+
+    with TriageStore(tmp_path / "web-projects" / slug / "triage.db") as store:
+        store.insert_datapoints(
+            document_id,
+            [
+                Datapoint(
+                    entity_name="Test Group", indicator_name="financial_health",
+                    assessment="Test Group secured a new funding partnership.",
+                    evidence_quote="secured a major new funding partnership with a foreign government",
+                    grounding_status=GroundingStatus.CONFIRMED, verification_status=VerificationStatus.SUPPORTED,
+                ),
+                Datapoint(
+                    entity_name="Test Group", indicator_name="leadership",
+                    assessment="A second, unrelated finding from the same report.",
+                    evidence_quote="according to officials familiar with the matter",
+                    grounding_status=GroundingStatus.CONFIRMED, verification_status=VerificationStatus.SUPPORTED,
+                ),
+            ],
+            model_version="test", project_config_hash="test",
+        )
+
+    scoped = client.get(f"/api/projects/{slug}/findings?document_id={document_id}").get_json()["findings"]
+    assert {f["indicator_slug"] for f in scoped} == {"financial_health", "leadership"}
+    assert all(f["document_id"] == document_id for f in scoped)
+
+    assert client.get(f"/api/projects/{slug}/findings?document_id=999999").get_json()["findings"] == []
+
+    doc = client.get(f"/api/projects/{slug}/documents/{document_id}").get_json()
+    assert doc["id"] == document_id
 
 
 def test_bulk_review_updates_every_listed_finding(client):
@@ -286,3 +333,78 @@ def test_projects_list_and_run_history_after_a_search(client):
 
 def test_projects_list_is_empty_before_any_search(client):
     assert client.get("/api/projects").get_json()["projects"] == []
+
+
+def test_chat_message_persists_and_replies(client, monkeypatch):
+    resp = _submit_search(client)
+    slug = resp.get_json()["project"]
+    _wait_for_job(client, resp.get_json()["job_id"])
+
+    chat_fake = FakeClient([{"text": "No, none of the reports mention Africa."}])
+    monkeypatch.setattr(webapp_app, "get_client", lambda: chat_fake)
+
+    resp = client.post(f"/api/projects/{slug}/chat", json={"message": "Anything about Africa?"})
+    assert resp.status_code == 200
+    reply = resp.get_json()["reply"]
+    assert reply["role"] == "assistant"
+    assert reply["content"] == "No, none of the reports mention Africa."
+
+    history = client.get(f"/api/projects/{slug}/chat").get_json()["messages"]
+    assert [m["role"] for m in history] == ["user", "assistant"]
+    assert history[0]["content"] == "Anything about Africa?"
+    assert history[1]["content"] == "No, none of the reports mention Africa."
+
+    # The document dump sent to the model actually carries the ingested report.
+    sent_system = chat_fake.calls[0]["system"]
+    assert any(ARTICLE_BODY in block["text"] for block in sent_system)
+
+    # Both endpoints resolve the citation index the frontend turns into clickable
+    # links -- title/outlet computed the same way Overview's "Reports returned" is.
+    citations = client.get(f"/api/projects/{slug}/chat").get_json()["citations"]
+    assert len(citations) == 1
+    citation = next(iter(citations.values()))
+    assert citation["title"] == "Example Coverage"
+    assert citation["outlet"] == "example.com"
+    assert isinstance(citation["id"], int)
+
+
+def test_chat_requires_a_message(client):
+    resp = _submit_search(client)
+    slug = resp.get_json()["project"]
+    _wait_for_job(client, resp.get_json()["job_id"])
+
+    resp = client.post(f"/api/projects/{slug}/chat", json={"message": "   "})
+    assert resp.status_code == 400
+
+
+def test_chat_clear_empties_history(client, monkeypatch):
+    resp = _submit_search(client)
+    slug = resp.get_json()["project"]
+    _wait_for_job(client, resp.get_json()["job_id"])
+
+    monkeypatch.setattr(webapp_app, "get_client", lambda: FakeClient([{"text": "ack"}]))
+    client.post(f"/api/projects/{slug}/chat", json={"message": "hello"})
+    assert len(client.get(f"/api/projects/{slug}/chat").get_json()["messages"]) == 2
+
+    resp = client.post(f"/api/projects/{slug}/chat/clear")
+    assert resp.status_code == 200
+    assert client.get(f"/api/projects/{slug}/chat").get_json()["messages"] == []
+
+
+def test_chat_is_isolated_per_project(client, monkeypatch):
+    resp_a = _submit_search(client, group="Group A")
+    slug_a = resp_a.get_json()["project"]
+    _wait_for_job(client, resp_a.get_json()["job_id"])
+
+    # Group B's own background pipeline job is irrelevant here (and the shared fixture's
+    # scripted pipeline steps are already spent on Group A) -- only its project
+    # directory/config, written synchronously before the job starts, is needed for its
+    # chat endpoint to resolve to a real (empty) database.
+    resp_b = _submit_search(client, group="Group B")
+    slug_b = resp_b.get_json()["project"]
+
+    monkeypatch.setattr(webapp_app, "get_client", lambda: FakeClient([{"text": "reply for A"}]))
+    client.post(f"/api/projects/{slug_a}/chat", json={"message": "question for A"})
+
+    assert len(client.get(f"/api/projects/{slug_a}/chat").get_json()["messages"]) == 2
+    assert client.get(f"/api/projects/{slug_b}/chat").get_json()["messages"] == []

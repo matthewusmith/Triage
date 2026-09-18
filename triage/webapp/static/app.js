@@ -18,7 +18,8 @@ function icon(name) {
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>',
     menu: '<line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line>',
     'chevron-down': '<polyline points="6 9 12 15 18 9"></polyline>',
-    'chevron-up': '<polyline points="18 15 12 9 6 15"></polyline>'
+    'chevron-up': '<polyline points="18 15 12 9 6 15"></polyline>',
+    info: '<circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line>'
   };
   return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + icons[name] + '</svg>';
 }
@@ -115,6 +116,7 @@ var state = {
   reviewFilter: 'all',
   activeFindingId: null,
   activeDocument: null,
+  reportSiblings: [],
   reportError: null,
   toast: null,
   uploadBusy: false,
@@ -122,7 +124,13 @@ var state = {
   projectsLoaded: false,
   expandedProjectSlug: null,
   expandedRuns: null,
-  sidebarOpen: false
+  sidebarOpen: false,
+  chatMessages: [],
+  chatCitations: {},
+  chatLoaded: false,
+  chatInput: '',
+  chatBusy: false,
+  searchCriteriaOpen: false
 };
 
 // Stages a still-running job passes through after relevance triage -- once here,
@@ -159,6 +167,7 @@ function render() {
   if (state.view === 'search') mainHtml += renderSearchView();
   else if (state.view === 'results') mainHtml += renderResultsView();
   else if (state.view === 'report') mainHtml += renderReportView();
+  else if (state.view === 'document') mainHtml += renderDocumentView();
 
   var html =
     '<div class="app-shell">' +
@@ -296,6 +305,13 @@ function selectProject(slug) {
   state.reviewFilter = 'all';
   state.activeFindingId = null;
   state.activeDocument = null;
+  state.reportSiblings = [];
+  state.chatMessages = [];
+  state.chatCitations = {};
+  state.chatLoaded = false;
+  state.chatInput = '';
+  state.chatBusy = false;
+  state.searchCriteriaOpen = false;
   try { localStorage.setItem(LAST_PROJECT_KEY, slug); } catch (e) { /* private mode etc. */ }
   render();
   scrollToTop();
@@ -436,28 +452,74 @@ function renderResultsView() {
   var ov = state.overview;
   if (!ov) return '<div class="page"><p>Loading…</p></div>';
 
-  var tabs = ['overview', 'findings'].map(function (t) {
+  var TAB_LABELS = { overview: 'Overview', findings: 'Findings', chat: 'Chat' };
+  var tabs = ['overview', 'findings', 'chat'].map(function (t) {
     var active = state.resultsTab === t;
     return '<button class="results-tab" data-tab="' + t + '" style="padding:10px 18px;font-size:14px;font-weight:600;border:none;border-radius:6px 6px 0 0;cursor:pointer;background:' +
       (active ? 'var(--accent)' : 'transparent') + ';color:' + (active ? '#fff' : 'var(--ink-muted)') + ';">' +
-      (t === 'overview' ? 'Overview' : 'Findings') + '</button>';
+      TAB_LABELS[t] + '</button>';
   }).join('');
 
   var stats = ov.stats;
 
-  var body = state.resultsTab === 'overview' ? renderOverviewTab(ov) : renderFindingsTab();
+  var body = state.resultsTab === 'overview' ? renderOverviewTab(ov)
+    : state.resultsTab === 'findings' ? renderFindingsTab()
+    : renderChatTab();
 
   return (
     '<div class="page">' +
       '<div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:6px;">' +
         '<h1 style="font-size:32px;font-weight:700;margin:0;">' + esc(ov.group) + '</h1>' +
-        '<button id="btn-export" class="secondary-btn" style="display:flex;align-items:center;gap:8px;">' + icon('download') + ' Export results</button>' +
+        '<div style="display:flex;gap:10px;">' +
+          '<button id="btn-search-criteria" class="secondary-btn" style="display:flex;align-items:center;gap:8px;">' + icon('info') + ' Search criteria</button>' +
+          '<button id="btn-export" class="secondary-btn" style="display:flex;align-items:center;gap:8px;">' + icon('download') + ' Export results</button>' +
+        '</div>' +
       '</div>' +
       '<p style="font-size:14px;color:var(--ink-muted);margin:0 0 24px;">' +
         stats.documents_ok + ' reports reviewed &middot; ' + stats.datapoints_total + ' findings extracted' +
       '</p>' +
       '<div style="display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:28px;">' + tabs + '</div>' +
       body +
+      (state.searchCriteriaOpen ? renderSearchCriteriaModal(ov) : '') +
+    '</div>'
+  );
+}
+
+function renderSearchCriteriaModal(ov) {
+  var aliasChips = ov.aliases.length
+    ? ov.aliases.map(function (a) { return '<span class="detail-chip">' + esc(a) + '</span>'; }).join('')
+    : '<span style="font-size:13px;color:var(--ink-faint);">No aliases recorded.</span>';
+
+  var indicatorRows = ov.indicators.map(function (ind) {
+    return '<div class="criteria-indicator">' +
+      '<p class="criteria-indicator-name">' + esc(ind.name) + '</p>' +
+      '<p class="criteria-indicator-desc">' + esc(ind.description) + '</p>' +
+    '</div>';
+  }).join('');
+
+  // The most recent search's timeframe -- a project that's only ever had manual
+  // uploads, or one that predates search_runs tracking, has no recorded run at all.
+  var timeframeText = ov.last_run ? formatRunTimeframe(ov.last_run) : 'No search history recorded for this entity.';
+  var multiRunNote = ov.run_count > 1
+    ? ' <span style="color:var(--ink-faint);">&middot; ' + ov.run_count + ' searches run -- see full history in the sidebar</span>'
+    : '';
+
+  return (
+    '<div class="modal-scrim" id="search-criteria-scrim"></div>' +
+    '<div class="modal" role="dialog" aria-label="Search criteria">' +
+      '<div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:20px;">' +
+        '<div>' +
+          '<p class="section-label" style="margin:0 0 4px;">Search criteria</p>' +
+          '<h2 class="serif" style="margin:0;font-size:22px;">' + esc(ov.group) + '</h2>' +
+        '</div>' +
+        '<button id="btn-close-criteria" class="icon-btn" aria-label="Close">' + icon('x') + '</button>' +
+      '</div>' +
+      '<p class="section-label" style="margin:0 0 8px;">Also known as</p>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:24px;">' + aliasChips + '</div>' +
+      '<p class="section-label" style="margin:0 0 8px;">Timeframe</p>' +
+      '<p style="font-size:14px;margin:0 0 24px;">' + esc(timeframeText) + multiRunNote + '</p>' +
+      '<p class="section-label" style="margin:0 0 12px;">Indicators</p>' +
+      '<div style="display:flex;flex-direction:column;gap:12px;">' + indicatorRows + '</div>' +
     '</div>'
   );
 }
@@ -501,10 +563,16 @@ function renderFindingsTab() {
     }).join('') + '</div>';
   }
 
-  var uniqueIndicators = [];
-  state.findings.forEach(function (f) { if (uniqueIndicators.indexOf(f.indicator) === -1) uniqueIndicators.push(f.indicator); });
+  // Sourced from the project's full indicator taxonomy (state.overview.indicators),
+  // not from state.findings -- that list is whatever's currently filtered/paginated,
+  // so building the chip row from it would make every indicator but the active one
+  // vanish the moment you filter to one (there'd be no way back to a different
+  // indicator without first clicking "All indicators"). The chip's value is the slug
+  // (indicator_slug) -- that's what the backend's ?indicator= filter matches against
+  // (dp.indicator_name in the DB is the slug, e.g. "external_relationships"), not the
+  // prettified label ("External relationships") shown on the chip itself.
   var indicatorOptions = [{ value: 'all', label: 'All indicators' }].concat(
-    uniqueIndicators.map(function (n) { return { value: n, label: n }; })
+    state.overview.indicators.map(function (i) { return { value: i.slug, label: i.name }; })
   );
 
   var statusOptions = [
@@ -588,6 +656,101 @@ function renderFindingsTab() {
   );
 }
 
+/* ---------- chat (ad-hoc Q&A over this entity's retrieved reports) ---------- */
+
+// Matches the model's [filename] citations (see build_chat_system_prompt) -- any
+// bracketed text that isn't a known filename (or a "; "/", "-separated list of them,
+// which the model sometimes writes for one claim backed by multiple reports) is left
+// as plain escaped text, so this never turns arbitrary bracket usage in a reply into
+// a broken link.
+var CHAT_CITATION_RE = /\[([^\[\]]+)\]/g;
+
+function renderCitationBracket(raw, citations) {
+  var parts = raw.split(/\s*[;,]\s*/);
+  var anyKnown = parts.some(function (p) { return citations[p]; });
+  if (!anyKnown) return esc('[' + raw + ']');
+  return parts.map(function (p) {
+    var meta = citations[p];
+    if (!meta) return esc(p);
+    var label = meta.title + (meta.outlet ? ' — ' + meta.outlet : '');
+    return '<button type="button" class="chat-citation" data-doc-id="' + meta.id + '">' + esc(label) + '</button>';
+  }).join(', ');
+}
+
+function renderChatMessageHtml(content, citations) {
+  var html = '';
+  var lastIndex = 0;
+  var match;
+  CHAT_CITATION_RE.lastIndex = 0;
+  while ((match = CHAT_CITATION_RE.exec(content))) {
+    html += esc(content.slice(lastIndex, match.index));
+    html += renderCitationBracket(match[1], citations);
+    lastIndex = CHAT_CITATION_RE.lastIndex;
+  }
+  html += esc(content.slice(lastIndex));
+  return html;
+}
+
+function renderChatTab() {
+  var messages = state.chatMessages.map(function (m) {
+    var isUser = m.role === 'user';
+    var body = isUser ? esc(m.content) : renderChatMessageHtml(m.content, state.chatCitations);
+    return '<div class="chat-row ' + (isUser ? 'chat-row-user' : 'chat-row-assistant') + '">' +
+      '<div class="chat-bubble ' + (isUser ? 'chat-bubble-user' : 'chat-bubble-assistant') + '">' + body + '</div>' +
+    '</div>';
+  }).join('');
+
+  var emptyState = !state.chatMessages.length
+    ? '<p class="chat-empty">Ask about the reports Triage retrieved for this entity -- things that might not map onto ' +
+      'one of your tracked indicators. Answers are grounded only in these reports, with clickable citations back to the source.</p>'
+    : '';
+
+  var thinking = state.chatBusy
+    ? '<div class="chat-row chat-row-assistant"><div class="chat-bubble chat-bubble-assistant chat-bubble-thinking">Thinking…</div></div>'
+    : '';
+
+  return (
+    '<div class="chat-panel">' +
+      '<div style="display:flex;justify-content:flex-end;margin-bottom:10px;">' +
+        '<button id="btn-chat-new" class="ghost-btn" style="font-size:13px;"' + (state.chatMessages.length ? '' : ' disabled') + '>' + icon('plus') + ' New chat</button>' +
+      '</div>' +
+      '<div class="chat-messages" id="chat-messages">' + (emptyState || messages) + thinking + '</div>' +
+      '<div class="chat-input-row">' +
+        '<textarea id="chat-input" rows="2" placeholder="Ask about these reports…"' + (state.chatBusy ? ' disabled' : '') + '>' + esc(state.chatInput) + '</textarea>' +
+        '<button id="btn-chat-send" class="primary-btn"' + (state.chatBusy ? ' disabled' : '') + '>Send</button>' +
+      '</div>' +
+    '</div>'
+  );
+}
+
+// A chat citation opens the report itself, not the finding-anchored report reader --
+// there's no specific finding/quote tied to a whole-document citation (the model may
+// be pointing at the document generally, or at something the pipeline never even
+// extracted as a finding), so this is a plain, single-column reading view.
+function renderDocumentView() {
+  var doc = state.activeDocument;
+  if (state.reportError) {
+    return '<div class="page"><div class="error-banner">' + esc(state.reportError) + '</div>' +
+      '<button id="btn-back-results" class="ghost-btn" style="padding:0;">' + icon('back') + ' Back to results</button></div>';
+  }
+  if (!doc) return '<div class="page"><p>Loading…</p></div>';
+
+  var paragraphs = doc.body.split(/\n+/).filter(function (p) { return p.trim(); })
+    .map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('');
+
+  return (
+    '<div class="page">' +
+      '<button id="btn-back-results" class="ghost-btn" style="padding:0;margin-bottom:24px;">' + icon('back') + ' Back to results</button>' +
+      '<div class="report-body" style="max-width:720px;">' +
+        '<h1 style="font-size:28px;line-height:1.3;margin:0 0 10px;">' + esc(doc.title) + '</h1>' +
+        '<p style="font-size:13px;color:var(--ink-muted);margin:0 0 4px;">' + esc(doc.outlet) + (doc.published ? ' &middot; ' + esc(doc.published) : '') + '</p>' +
+        '<p style="font-size:12px;color:var(--ink-faint);margin:0 0 28px;word-break:break-all;">' + esc(doc.source) + '</p>' +
+        paragraphs +
+      '</div>' +
+    '</div>'
+  );
+}
+
 /* ---------- report view ---------- */
 
 function filteredFindingIds() {
@@ -596,6 +759,9 @@ function filteredFindingIds() {
 
 function findingById(id) {
   for (var i = 0; i < state.findings.length; i++) if (state.findings[i].id === id) return state.findings[i];
+  // A sibling clicked from the report reader's "other findings" list may not be on
+  // the currently loaded/filtered Findings page -- it's always in reportSiblings.
+  for (var j = 0; j < state.reportSiblings.length; j++) if (state.reportSiblings[j].id === id) return state.reportSiblings[j];
   return null;
 }
 
@@ -616,14 +782,32 @@ function renderReportView() {
   var paragraphs = doc.body.split(/\n+/).filter(function (p) { return p.trim(); }).map(function (p) {
     var i = p.indexOf(f.evidence_quote);
     if (i === -1) return '<p>' + esc(p) + '</p>';
-    return '<p>' + esc(p.slice(0, i)) + '<mark>' + esc(f.evidence_quote) + '</mark>' + esc(p.slice(i + f.evidence_quote.length)) + '</p>';
+    return '<p>' + esc(p.slice(0, i)) + '<mark id="active-quote">' + esc(f.evidence_quote) + '</mark>' + esc(p.slice(i + f.evidence_quote.length)) + '</p>';
   }).join('');
+  // Not every finding's quote lands an exact substring match (grounding_status can be
+  // 'fuzzy_match' or 'not_found') -- only offer to jump to it when it's actually
+  // highlighted somewhere in the body above.
+  var hasQuoteMark = paragraphs.indexOf('id="active-quote"') !== -1;
 
   var sc = STATUS_COLORS[f.verification_status] || STATUS_COLORS.supported;
   var rc = REVIEW_COLORS[f.review_status] || REVIEW_COLORS.unreviewed;
   var confirmActive = f.review_status === 'confirmed';
   var dismissActive = f.review_status === 'dismissed';
   var nextLabel = hasNext ? 'next' : 'finish';
+
+  var siblingsBlock = state.reportSiblings.length > 1 ? (
+    '<div style="padding-top:16px;margin-top:16px;border-top:1px solid var(--border-soft);">' +
+      '<p style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--ink-faint);margin:0 0 10px;">Other findings in this report</p>' +
+      state.reportSiblings.map(function (s) {
+        var active = s.id === f.id;
+        var src = REVIEW_COLORS[s.review_status] || REVIEW_COLORS.unreviewed;
+        return '<button type="button" class="sibling-finding-row' + (active ? ' active' : '') + '" data-id="' + s.id + '"' + (active ? ' disabled' : '') + '>' +
+          '<span class="sibling-indicator">' + esc(s.indicator) + '</span>' +
+          '<span class="status-pill" style="background:' + src.bg + ';color:' + src.fg + ';">' + esc(reviewLabelFor(s)) + '</span>' +
+        '</button>';
+      }).join('') +
+    '</div>'
+  ) : '';
 
   return (
     '<div class="page">' +
@@ -646,7 +830,10 @@ function renderReportView() {
           '<p style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--ink-faint);margin:0 0 12px;">Triage finding</p>' +
           '<p style="font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.03em;color:var(--ink-muted);margin:0 0 6px;">' + esc(f.indicator) + '</p>' +
           '<p class="serif" style="font-size:16px;line-height:1.55;margin:0 0 16px;">' + esc(f.assessment) + '</p>' +
-          '<div style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--supported-fg);margin-bottom:12px;">' + icon('check') + ' Quote ' + esc(f.grounding_status) + ' in source</div>' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:12px;">' +
+            '<span style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--supported-fg);">' + icon('check') + ' Quote ' + esc(f.grounding_status) + ' in source</span>' +
+            (hasQuoteMark ? '<button id="btn-jump-to-quote" class="ghost-btn" style="padding:2px 4px;font-size:12px;white-space:nowrap;">Jump to quote ' + icon('chevron-down') + '</button>' : '') +
+          '</div>' +
           '<span class="status-pill" style="background:' + sc.bg + ';color:' + sc.fg + ';margin-bottom:12px;">' + f.verification_status.charAt(0).toUpperCase() + f.verification_status.slice(1) + '</span>' +
           (f.verification_note ? '<p style="font-size:13px;line-height:1.5;color:var(--ink-muted);margin:0 0 16px;padding-top:12px;border-top:1px solid var(--border-soft);">' + esc(f.verification_note) + '</p>' : '') +
           '<div style="padding-top:16px;border-top:1px solid var(--border-soft);">' +
@@ -662,6 +849,7 @@ function renderReportView() {
               '<button id="btn-dismiss" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:9px 10px;font-size:13px;font-weight:600;border-radius:4px;cursor:pointer;border:1px solid ' + (dismissActive ? REVIEW_COLORS.dismissed.fg : 'var(--accent)') + ';background:' + (dismissActive ? REVIEW_COLORS.dismissed.bg : '#fff') + ';color:' + (dismissActive ? REVIEW_COLORS.dismissed.fg : 'var(--accent)') + ';">' + icon('x') + ' Dismiss &amp; ' + nextLabel + '<span class="key-hint">D</span></button>' +
             '</div>' +
           '</div>' +
+          siblingsBlock +
         '</div>' +
       '</div>' +
     '</div>'
@@ -737,7 +925,9 @@ function pollJob(jobId, onDone) {
 }
 
 function loadOverview() {
-  return apiGet('/api/projects/' + state.projectSlug + '/overview').then(function (ov) {
+  var slug = state.projectSlug;
+  return apiGet('/api/projects/' + slug + '/overview').then(function (ov) {
+    if (state.projectSlug !== slug) return; // analyst moved on before this resolved
     state.overview = ov;
   });
 }
@@ -770,21 +960,105 @@ function refreshFindings() {
   return Promise.all([loadFindings(), loadAutoTriagePreview()]);
 }
 
-function openFinding(id) {
-  var f = findingById(id);
-  if (!f) return;
-  state.activeFindingId = id;
+function loadChatMessages() {
+  var slug = state.projectSlug;
+  return apiGet('/api/projects/' + slug + '/chat').then(function (res) {
+    if (state.projectSlug !== slug) return; // analyst moved on before this resolved
+    state.chatMessages = res.messages;
+    state.chatCitations = res.citations || {};
+    state.chatLoaded = true;
+  });
+}
+
+function sendChatMessage() {
+  var text = state.chatInput.trim();
+  if (!text || state.chatBusy) return;
+  var slug = state.projectSlug;
+  state.chatMessages = state.chatMessages.concat([{ role: 'user', content: text }]);
+  state.chatInput = '';
+  state.chatBusy = true;
+  render();
+  apiPost('/api/projects/' + slug + '/chat', { message: text }).then(function (res) {
+    if (state.projectSlug !== slug) return; // analyst moved on before this resolved
+    state.chatMessages = state.chatMessages.concat([res.reply]);
+    state.chatCitations = res.citations || state.chatCitations;
+    state.chatBusy = false;
+    render();
+  }).catch(function (err) {
+    if (state.projectSlug !== slug) return;
+    state.chatBusy = false;
+    // The user's message stays in the transcript (the backend already persisted it,
+    // and re-sending would duplicate it) -- only the failed reply is reported.
+    state.toast = err.message || 'The reply failed.';
+    render();
+  });
+}
+
+function clearChat() {
+  var slug = state.projectSlug;
+  apiPost('/api/projects/' + slug + '/chat/clear').then(function () {
+    if (state.projectSlug !== slug) return;
+    state.chatMessages = [];
+    render();
+  }).catch(function (err) { state.toast = err.message; render(); });
+}
+
+function openDocumentFromChat(documentId) {
+  var slug = state.projectSlug;
   state.activeDocument = null;
   state.reportError = null;
-  state.view = 'report';
+  state.view = 'document';
   render();
   scrollToTop();
-  apiGet('/api/projects/' + state.projectSlug + '/documents/' + f.document_id).then(function (doc) {
+  apiGet('/api/projects/' + slug + '/documents/' + documentId).then(function (doc) {
+    if (state.projectSlug !== slug) return; // analyst moved on before this resolved
     state.activeDocument = doc;
     render();
   }).catch(function (err) {
+    if (state.projectSlug !== slug) return;
     state.reportError = err.message || 'Could not load this report.';
     render();
+  });
+}
+
+function loadReportSiblings(documentId) {
+  var slug = state.projectSlug;
+  return apiGet('/api/projects/' + slug + '/findings?document_id=' + documentId + '&page_size=500').then(function (res) {
+    if (state.projectSlug !== slug) return;
+    state.reportSiblings = res.findings;
+  });
+}
+
+function openFinding(id) {
+  var f = findingById(id);
+  if (!f) return;
+  var slug = state.projectSlug;
+  // Jumping to another finding from the same already-open report (via the "other
+  // findings in this report" list) needs neither the document body nor the sibling
+  // list refetched -- both are already correct for this document.
+  var sameDocument = state.activeDocument && state.activeDocument.id === f.document_id;
+  state.activeFindingId = id;
+  state.reportError = null;
+  state.view = 'report';
+  if (!sameDocument) {
+    state.activeDocument = null;
+    state.reportSiblings = [];
+  }
+  render();
+  scrollToTop();
+  if (sameDocument) return;
+
+  apiGet('/api/projects/' + slug + '/documents/' + f.document_id).then(function (doc) {
+    if (state.projectSlug !== slug) return;
+    state.activeDocument = doc;
+    render();
+  }).catch(function (err) {
+    if (state.projectSlug !== slug) return;
+    state.reportError = err.message || 'Could not load this report.';
+    render();
+  });
+  loadReportSiblings(f.document_id).then(render).catch(function () {
+    /* the sibling list is a nice-to-have -- a failed fetch just leaves it empty */
   });
 }
 
@@ -808,6 +1082,17 @@ function goToOffset(delta) {
   openFinding(ids[next]);
 }
 
+// A finding can exist as two separate objects at once -- one in state.findings (the
+// current Findings-tab page), one in state.reportSiblings (the report reader's "other
+// findings" list) -- so a review change has to update every matching entry by id
+// rather than mutating whichever single object findingById() happened to return.
+function applyReviewLocally(id, status, note) {
+  [state.findings, state.reportSiblings].forEach(function (list) {
+    var match = list.filter(function (x) { return x.id === id; })[0];
+    if (match) { match.review_status = status; match.review_note = note; }
+  });
+}
+
 function setReview(status) {
   var f = findingById(state.activeFindingId);
   if (!f) return;
@@ -815,8 +1100,7 @@ function setReview(status) {
   var noteValue = note ? note.value : f.review_note;
   apiPost('/api/projects/' + state.projectSlug + '/findings/' + f.id + '/review', { status: status, note: noteValue })
     .then(function () {
-      f.review_status = status;
-      f.review_note = noteValue;
+      applyReviewLocally(f.id, status, noteValue);
       goToOffset(1);
     })
     .catch(function (err) { state.toast = err.message; render(); });
@@ -895,10 +1179,26 @@ function bindEvents() {
       btn.onclick = function () {
         state.resultsTab = btn.dataset.tab;
         scrollToTop();
-        if (btn.dataset.tab === 'findings') { state.findingsPage = 1; refreshFindings().then(render); } else { render(); }
+        if (btn.dataset.tab === 'findings') {
+          state.findingsPage = 1; refreshFindings().then(render);
+        } else if (btn.dataset.tab === 'chat' && !state.chatLoaded) {
+          loadChatMessages().then(render);
+        } else {
+          render();
+        }
       };
     });
-    q('#btn-export').onclick = doExport;
+    // #btn-export only exists once renderResultsView() has real overview data --
+    // while it's still showing the bare "Loading…" placeholder, this element (and
+    // everything below it) isn't in the DOM yet.
+    var exportBtn = q('#btn-export');
+    if (exportBtn) exportBtn.onclick = doExport;
+    var criteriaBtn = q('#btn-search-criteria');
+    if (criteriaBtn) criteriaBtn.onclick = function () { state.searchCriteriaOpen = true; render(); };
+    var closeCriteriaBtn = q('#btn-close-criteria');
+    if (closeCriteriaBtn) closeCriteriaBtn.onclick = function () { state.searchCriteriaOpen = false; render(); };
+    var criteriaScrim = q('#search-criteria-scrim');
+    if (criteriaScrim) criteriaScrim.onclick = function () { state.searchCriteriaOpen = false; render(); };
 
     if (state.resultsTab === 'overview') {
       qa('.open-indicator').forEach(function (card) {
@@ -981,6 +1281,26 @@ function bindEvents() {
       var uploadInput = q('#upload-input');
       if (uploadInput) uploadInput.onchange = function (e) { uploadFiles(e.target.files); };
     }
+
+    if (state.resultsTab === 'chat') {
+      var chatInput = q('#chat-input');
+      if (chatInput) {
+        chatInput.oninput = function (e) { state.chatInput = e.target.value; };
+        chatInput.onkeydown = function (e) {
+          if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChatMessage(); }
+        };
+      }
+      var sendBtn = q('#btn-chat-send');
+      if (sendBtn) sendBtn.onclick = sendChatMessage;
+      var newChatBtn = q('#btn-chat-new');
+      if (newChatBtn) newChatBtn.onclick = clearChat;
+      qa('.chat-citation').forEach(function (btn) {
+        btn.onclick = function () { openDocumentFromChat(+btn.dataset.docId); };
+      });
+
+      var messagesEl = q('#chat-messages');
+      if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
   }
 
   if (state.view === 'report') {
@@ -992,6 +1312,19 @@ function bindEvents() {
     var confirmBtn = q('#btn-confirm'), dismissBtn = q('#btn-dismiss');
     if (confirmBtn) confirmBtn.onclick = function () { setReview('confirmed'); };
     if (dismissBtn) dismissBtn.onclick = function () { setReview('dismissed'); };
+    qa('.sibling-finding-row').forEach(function (btn) {
+      btn.onclick = function () { openFinding(+btn.dataset.id); };
+    });
+    var jumpToQuoteBtn = q('#btn-jump-to-quote');
+    if (jumpToQuoteBtn) jumpToQuoteBtn.onclick = function () {
+      var mark = document.getElementById('active-quote');
+      if (mark) mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    };
+  }
+
+  if (state.view === 'document') {
+    var docBackBtn = q('#btn-back-results');
+    if (docBackBtn) docBackBtn.onclick = backToResults;
   }
 }
 
@@ -1026,6 +1359,12 @@ function applyAutoTriage() {
 // mouse. Bound once on document (not per-render, unlike the innerHTML-scoped
 // listeners above) so it survives every re-render without stacking duplicates.
 function handleGlobalKeydown(e) {
+  if (state.searchCriteriaOpen && e.key === 'Escape') {
+    e.preventDefault();
+    state.searchCriteriaOpen = false;
+    render();
+    return;
+  }
   if (state.view !== 'report') return;
   var tag = (e.target && e.target.tagName || '').toLowerCase();
   if (tag === 'textarea' || tag === 'input') return;
@@ -1062,10 +1401,12 @@ function boot() {
 
   state.projectSlug = lastSlug;
   loadOverview().then(function () {
+    if (state.projectSlug !== lastSlug) return; // analyst already opened something else
     state.view = 'results';
     state.resultsTab = 'overview';
     render();
   }).catch(function () {
+    if (state.projectSlug !== lastSlug) return; // analyst already opened something else
     // Stale/missing project (e.g. deleted on disk) -- fall back to a fresh search
     // rather than getting stuck.
     try { localStorage.removeItem(LAST_PROJECT_KEY); } catch (e) { /* no-op */ }

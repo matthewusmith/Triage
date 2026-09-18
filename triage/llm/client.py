@@ -164,3 +164,43 @@ def request_with_retries(
             continue
 
         return parsed, response.usage
+
+
+def request_chat_reply(
+    client: Anthropic,
+    *,
+    model: str,
+    system: list[dict],
+    messages: list[dict],
+    label: str,
+    max_tokens: int = 2048,
+    max_rate_limit_retries: int = DEFAULT_MAX_RATE_LIMIT_RETRIES,
+):
+    """Plain-text sibling to request_with_retries -- no forced tool/schema, since a
+    chat turn is free-form prose, not a structured record. Same rate-limit/5xx retry
+    loop (a chat reply is exactly the kind of call that can land mid-burst against the
+    same API key as a pipeline run)."""
+    rate_limit_attempts = 0
+    while True:
+        try:
+            response = client.messages.create(
+                model=model, max_tokens=max_tokens, system=system, messages=messages,
+            )
+        except APIStatusError as exc:
+            if not isinstance(exc, RateLimitError) and exc.status_code < 500:
+                raise
+            rate_limit_attempts += 1
+            if rate_limit_attempts > max_rate_limit_retries:
+                raise LLMCallFailure(
+                    f"{label}: rate-limited/server error after {rate_limit_attempts} attempt(s): {exc}"
+                ) from exc
+            wait = _retry_after_seconds(exc)
+            if wait is None:
+                wait = 2 ** rate_limit_attempts
+            time.sleep(wait + random.uniform(0, 1))
+            continue
+
+        text_blocks = [block.text for block in response.content if block.type == "text"]
+        if not text_blocks:
+            raise LLMCallFailure(f"{label}: model returned no text; stop_reason={response.stop_reason}")
+        return "".join(text_blocks), response.usage

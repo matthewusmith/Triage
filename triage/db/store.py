@@ -128,6 +128,18 @@ CREATE TABLE IF NOT EXISTS search_runs (
     completed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_search_runs_entity ON search_runs(entity_name);
+
+-- One continuous, persisted conversation per entity -- an analyst asking the LLM to
+-- search the entity's own retrieved reports for something outside the indicator
+-- taxonomy (see TriageStore.ok_documents / triage.llm.prompts.build_chat_system_prompt).
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY,
+    entity_name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_entity ON chat_messages(entity_name);
 """
 
 
@@ -401,6 +413,7 @@ class TriageStore:
         indicator: str | None,
         review_status: str | None,
         verification_status: str | None,
+        document_id: int | None = None,
     ) -> tuple[str, list[str]]:
         clauses: list[str] = []
         params: list[str] = []
@@ -410,6 +423,9 @@ class TriageStore:
         if indicator:
             clauses.append("dp.indicator_name = ?")
             params.append(indicator)
+        if document_id is not None:
+            clauses.append("dp.document_id = ?")
+            params.append(document_id)
         if review_status == "auto_confirmed":
             # A synthetic review_status value, not a real analyst_review.status --
             # narrows "confirmed" down to just the auto-triage subset for auditing
@@ -431,6 +447,7 @@ class TriageStore:
         indicator: str | None = None,
         review_status: str | None = None,
         verification_status: str | None = None,
+        document_id: int | None = None,
         sort: str = "default",
         limit: int | None = None,
         offset: int = 0,
@@ -441,8 +458,11 @@ class TriageStore:
         sort='needs_review_first' bubbles flagged (overstated/unsupported) and
         still-unreviewed findings to the top; sort='default' keeps the original
         entity/indicator/filename/id ordering. limit/offset paginate; omitting limit
-        returns every matching row, as before."""
-        where, params = self._review_filters(entity, indicator, review_status, verification_status)
+        returns every matching row, as before. document_id narrows to every finding
+        from one report regardless of the other filters -- the report reader's
+        "other findings in this report" list uses this to see past whatever
+        indicator/status/review filter is active in the Findings tab."""
+        where, params = self._review_filters(entity, indicator, review_status, verification_status, document_id)
         order = "dp.entity_name, dp.indicator_name, d.filename, dp.id"
         if sort == "needs_review_first":
             order = (
@@ -471,8 +491,9 @@ class TriageStore:
         indicator: str | None = None,
         review_status: str | None = None,
         verification_status: str | None = None,
+        document_id: int | None = None,
     ) -> int:
-        where, params = self._review_filters(entity, indicator, review_status, verification_status)
+        where, params = self._review_filters(entity, indicator, review_status, verification_status, document_id)
         query = f"""
             SELECT COUNT(*) FROM datapoints dp
             LEFT JOIN analyst_review ar ON ar.datapoint_id = dp.id
@@ -629,6 +650,41 @@ class TriageStore:
             params.append(entity_name)
         query += " ORDER BY started_at DESC, id DESC"
         return self.conn.execute(query, params).fetchall()
+
+    def latest_ingested_at(self) -> str | None:
+        """Newest document ingestion timestamp -- used as a "last searched" fallback
+        for projects that predate search_runs tracking, so they don't read as never
+        searched just because no run row exists for them."""
+        row = self.conn.execute("SELECT MAX(ingested_at) FROM documents").fetchone()
+        return row[0] if row else None
+
+    def ok_documents(self) -> list[sqlite3.Row]:
+        """Every successfully-ingested report, newest first -- the chat context
+        builder's source list. Most-recent-first so a corpus over the char budget
+        (see build_chat_system_prompt) drops its oldest reports, not its newest."""
+        return self.conn.execute(
+            "SELECT * FROM documents WHERE ingestion_status = 'ok' ORDER BY ingested_at DESC"
+        ).fetchall()
+
+    # --- chat --------------------------------------------------------------------
+
+    def list_chat_messages(self, entity_name: str) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM chat_messages WHERE entity_name = ? ORDER BY id ASC",
+            (entity_name,),
+        ).fetchall()
+
+    def add_chat_message(self, entity_name: str, role: str, content: str) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO chat_messages (entity_name, role, content, created_at) VALUES (?, ?, ?, ?)",
+            (entity_name, role, content, _now()),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    def clear_chat(self, entity_name: str) -> None:
+        self.conn.execute("DELETE FROM chat_messages WHERE entity_name = ?", (entity_name,))
+        self.conn.commit()
 
     # --- status ----------------------------------------------------------------
 

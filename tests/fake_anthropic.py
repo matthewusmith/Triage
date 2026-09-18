@@ -16,9 +16,12 @@ from anthropic import APIStatusError, RateLimitError
 class FakeClient:
     def __init__(self, scripted: list[dict], *, match_by_content: bool = False):
         """scripted: list of dicts, one per API call. Keys:
-        tool (str), input (dict), stop_reason (default 'end_turn'). A step with a
-        "raises" key (an exception instance) raises that instead of returning a
-        response -- used to script rate-limit/transient-error retries.
+        tool (str), input (dict), stop_reason (default 'end_turn') for a forced-tool
+        call. A step with a "text" key (str) instead of tool/input scripts a plain-text
+        reply (no tool_choice in the request) -- used for triage.llm.client's
+        request_chat_reply. A step with a "raises" key (an exception instance) raises
+        that instead of returning a response -- used to script rate-limit/transient-
+        error retries.
 
         By default steps are matched positionally (script[0] answers the first call
         received, etc.), which only makes sense when calls arrive in a known order.
@@ -53,15 +56,20 @@ class FakeClient:
         if "raises" in step:
             raise step["raises"]
 
-        expected = kwargs["tool_choice"]["name"]
-        assert step["tool"] == expected, f"call #{call_number} expected tool {expected}, script had {step['tool']}"
-        block = SimpleNamespace(type="tool_use", id=f"toolu_{call_number}", name=step["tool"], input=step["input"])
         usage = SimpleNamespace(
             input_tokens=100,
             output_tokens=50,
             cache_read_input_tokens=step.get("cached", 0),
             cache_creation_input_tokens=step.get("cache_created", 0),
         )
+
+        if "text" in step:
+            block = SimpleNamespace(type="text", text=step["text"])
+            return SimpleNamespace(content=[block], stop_reason=step.get("stop_reason", "end_turn"), usage=usage)
+
+        expected = kwargs["tool_choice"]["name"]
+        assert step["tool"] == expected, f"call #{call_number} expected tool {expected}, script had {step['tool']}"
+        block = SimpleNamespace(type="tool_use", id=f"toolu_{call_number}", name=step["tool"], input=step["input"])
         return SimpleNamespace(content=[block], stop_reason=step.get("stop_reason", "end_turn"), usage=usage)
 
 

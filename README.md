@@ -38,6 +38,94 @@ python -m venv .venv
 Copy `.env.example` to `.env` and fill in your `ANTHROPIC_API_KEY`. (Get one at
 https://console.anthropic.com/ if you don't have one.)
 
+## Trying it for the first time on a new computer
+
+Follow this straight through if you're setting Triage up somewhere it's never run
+before (e.g. a work laptop, to see whether it's usable on your company's network).
+Each analyst's install is self-contained -- your own process, your own database, your
+own API keys -- so nothing here depends on anything from another machine.
+
+**0. Before you start**
+
+- You'll need Python 3.11+ and Git available on the new machine (`python --version`,
+  `git --version`).
+- Triage calls out to `api.anthropic.com` (always) and `api.tavily.com` (only if you
+  use the search feature) over HTTPS. If the network has a restrictive proxy or
+  firewall, confirm with IT that outbound access to those hosts is allowed -- otherwise
+  every AI call will time out or fail.
+- Decide where your API key is coming from. Don't just copy your personal `.env` file
+  over from another machine without thinking about it -- check whether your
+  organization has its own Anthropic/Tavily keys you should use instead, and whether
+  bringing a personal key onto a company machine is fine under your company's policies.
+- This tool is built for tracking sensitive entities (cartels, terrorist groups, etc.)
+  by design -- the `web-projects/`, `scratch-project/`, and any `*.db`/`exports/`
+  directories hold real research data and are deliberately excluded from git (see
+  `.gitignore`). A fresh `git clone` will *not* bring any of that over, which is what
+  you want for a clean first test; don't manually copy those folders to a shared or
+  company machine unless you've thought through your data-handling obligations first.
+
+**1. Get the code**
+
+```
+git clone https://github.com/matthewusmith/Triage.git
+cd Triage
+```
+
+**2. Create the virtual environment and install dependencies**
+
+```
+python -m venv .venv
+./.venv/Scripts/python.exe -m pip install -r requirements-dev.txt   # Windows
+# source .venv/bin/activate && pip install -r requirements-dev.txt  # macOS/Linux
+```
+
+**3. Add your API keys**
+
+```
+copy .env.example .env      # Windows
+# cp .env.example .env      # macOS/Linux
+```
+
+Open `.env` and fill in `ANTHROPIC_API_KEY` (required for everything) and
+`TAVILY_API_KEY` (only needed if you want Triage to pull in news coverage
+automatically instead of uploading your own files).
+
+**4. Confirm the install works before spending any API credits**
+
+```
+./.venv/Scripts/python.exe -m pytest
+```
+
+This runs entirely offline against a scripted fake AI client -- if all tests pass,
+your Python environment and dependencies are set up correctly, independent of network
+access or API keys.
+
+**5. Launch the web app**
+
+```
+./.venv/Scripts/python.exe -m triage webapp --projects-dir ./web-projects --port 5000
+```
+
+Open `http://127.0.0.1:5000` in a browser **on that same computer** -- the app only
+binds to localhost (there's no login/auth built in by design, so it isn't meant to be
+reachable from other machines on the network).
+
+**6. Run one real end-to-end test**
+
+This step spends real API credits, so use a throwaway example:
+
+1. In the web form, enter a test group name (e.g. "Test Group"), one indicator (a
+   short name plus a description of what counts as evidence for it), and a timeframe
+   (e.g. "week").
+2. Submit and watch the background job move through search -> ingest -> triage ->
+   extract -> verify.
+3. On the Overview screen, check the per-indicator summary card.
+4. On the Findings screen, open one finding's Report view and confirm the quote is
+   highlighted in the source text; try marking it confirmed/dismissed with a note.
+5. Export the CSV zip from the Overview screen and open it to confirm it looks right.
+
+If that works end to end, Triage is confirmed working on the new machine.
+
 ## Starting a research project
 
 ```
