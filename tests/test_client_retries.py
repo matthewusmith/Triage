@@ -98,3 +98,47 @@ def test_gives_up_after_validation_retries_exhausted():
             client, model="claude-sonnet-5", system=SYSTEM, messages=[{"role": "user", "content": []}],
             tool=TOOL, parse=PARSE, label="test", max_validation_retries=3,
         )
+
+
+# --- local-server context overflow ----------------------------------------------------
+
+OVERFLOW_MESSAGE = (
+    'Engine protocol predict request returned 400: {"error":{"code":400,"message":'
+    '"request (9196 tokens) exceeds the available context size (8192 tokens), try increasing it"}}'
+)
+
+
+def _forbid_sleep(monkeypatch):
+    def no_sleep(_seconds):
+        raise AssertionError("backed off and retried a prompt that can never fit")
+
+    monkeypatch.setattr("triage.llm.client.time.sleep", no_sleep)
+
+
+def test_context_overflow_fails_fast_instead_of_retrying(monkeypatch):
+    # LM Studio reports this as an HTTP 500, which the client otherwise treats as a
+    # transient server error and retries with backoff. The same prompt is just as long
+    # on every retry, so it must fail on the first call, with an actionable message.
+    from tests.fake_anthropic import fake_server_error
+
+    _forbid_sleep(monkeypatch)
+    client = FakeClient([{"raises": fake_server_error(500, OVERFLOW_MESSAGE)}])
+
+    with pytest.raises(LLMCallFailure, match="context length"):
+        request_with_retries(
+            client, model="local", system=SYSTEM, messages=[{"role": "user", "content": []}],
+            tool=TOOL, parse=PARSE, label="test",
+        )
+    assert len(client.calls) == 1
+
+
+def test_chat_reply_also_fails_fast_on_context_overflow(monkeypatch):
+    from tests.fake_anthropic import fake_server_error
+    from triage.llm.client import request_chat_reply
+
+    _forbid_sleep(monkeypatch)
+    client = FakeClient([{"raises": fake_server_error(500, OVERFLOW_MESSAGE)}])
+
+    with pytest.raises(LLMCallFailure, match="context length"):
+        request_chat_reply(client, model="local", system=SYSTEM, messages=[{"role": "user", "content": "hi"}], label="chat")
+    assert len(client.calls) == 1

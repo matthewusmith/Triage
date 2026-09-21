@@ -19,3 +19,9 @@ model:
   # Concurrent LLM calls in flight per pipeline pass. Trades off run latency against
   # your API key's rate-limit headroom -- lower this if you see rate-limit retries.
   max_concurrency: 8
+
+# Off by default: every report goes to the model for its relevance call. Set to true to skip
+# the call for any report whose text lacks the entity's name or an alias word for word --
+# cheaper on very large batches, but it misses variant spellings ("Hezbollah" for
+# "Lebanese Hezbollah"). Skipped reports are always listed on the web app's Screening tab.
+# keyword_prefilter: false

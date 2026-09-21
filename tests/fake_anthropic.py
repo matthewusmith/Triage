@@ -79,15 +79,16 @@ def fake_rate_limit_error(retry_after: str | None = None) -> RateLimitError:
     return _fake_api_status_error(RateLimitError, 429, retry_after=retry_after)
 
 
-def fake_server_error(status_code: int = 503) -> APIStatusError:
+def fake_server_error(status_code: int = 503, message: str = "fake error") -> APIStatusError:
     """Builds a real transient-server-error APIStatusError (5xx), for scripting a
-    FakeClient step's "raises" key in a retry test."""
-    return _fake_api_status_error(APIStatusError, status_code)
+    FakeClient step's "raises" key in a retry test. message lets a test mimic a
+    specific server's error text (e.g. a local server's context-overflow 500)."""
+    return _fake_api_status_error(APIStatusError, status_code, message=message)
 
 
-def _fake_api_status_error(error_cls, status_code: int, *, retry_after: str | None = None):
+def _fake_api_status_error(error_cls, status_code: int, *, retry_after: str | None = None, message: str = "fake error"):
     request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
     headers = {"retry-after": retry_after} if retry_after is not None else {}
-    body = {"error": {"type": "error", "message": "fake error"}}
+    body = {"error": {"type": "error", "message": message}}
     response = httpx2.Response(status_code, headers=headers, request=request, json=body)
-    return error_cls("fake error", response=response, body=body)
+    return error_cls(message, response=response, body=body)

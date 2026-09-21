@@ -16,3 +16,6 @@ indicators:
 model:
   name: "claude-sonnet-5"
   base_max_tokens: 4096
+
+# Opt in to the keyword pre-filter: several offline tests cover its fast-path routing.
+keyword_prefilter: true

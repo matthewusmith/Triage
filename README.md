@@ -223,6 +223,30 @@ In `datapoints.csv`, two columns tell you how much to trust each row:
   claims more than it shows; `unsupported` means the assessment doesn't follow from
   the quote at all.
 
+### Checking accuracy
+
+As you confirm or dismiss findings in the web app, you're also producing labels. This
+compares them with the pipeline's own verdicts:
+
+```
+python -m triage score --project /path/to/my-project
+python -m triage score --all-projects ./web-projects       # pool every project
+python -m triage score --all-projects ./web-projects --format csv   # or json
+```
+
+It reports how often you confirmed findings the pipeline called `supported` versus
+`overstated`/`unsupported`, split by quote-grounding status and by indicator, with a 95%
+confidence interval on each rate (with a few dozen decisions the intervals are wide --
+trust them over the bare percentages). It also treats `overstated`/`unsupported` as the
+pipeline predicting "the analyst will dismiss this" and reports how precise and how
+complete that prediction was.
+
+Two things to keep in mind. Findings that were auto-confirmed (the "Auto-confirm" button)
+are left out, because they restate the pipeline's own verdict -- but opening one and
+deciding by hand makes it a real label again. And this only measures the findings the
+pipeline *showed* you: anything it missed, or any document it wrongly judged irrelevant,
+never reaches you to be judged, so it can't appear here.
+
 ## Web app (no command line needed)
 
 For an analyst who'd rather not touch the command line at all:
@@ -249,6 +273,55 @@ Overview screen.
 
 Requires `ANTHROPIC_API_KEY` and `TAVILY_API_KEY` in the `.env` of whichever
 directory you run this command from (same lookup the CLI already uses).
+
+**Reviewing by report.** Findings are reviewed a whole report at a time, so you read each
+article once instead of revisiting it under every indicator. "Start reviewing" on the
+Overview walks every undecided finding, reports with an unreviewed *flagged* finding first,
+and Confirm/Dismiss & next stays inside a report until its last finding ("next report" on the
+button tells you when the next decision moves you on). Click a report on the Overview, or
+"Review this report" on the Findings tab, to work through just that one. The Findings table
+groups rows under their report with its progress; the "Needs review first" and "Default order"
+sorts are still there if you'd rather work by finding or by indicator.
+
+**Screening: the model's homework.** The Screening tab lists *every* report Triage retrieved,
+not just the ones that produced findings: what was decided about each (used; relevant but
+nothing extracted; judged not relevant; skipped by the optional keyword pre-filter; not yet
+judged; unreadable), the model's one-line reason, which indicators it said the report touches,
+and -- expanded -- its per-entity reasoning. Search results with too little text to use are
+dropped before they're stored, so they can't be listed, but the tab shows how many. If a
+report was wrongly left out, **Ask the model** (for reports the model never read) sends it
+through relevance, extraction and verification, and **Include anyway** (for reports the model
+read and rejected) overrides its call and sends the report to extraction; the model's original
+reasoning is kept and the report is labelled "Included by you". A report the model judged
+against an earlier version of your indicators is flagged, since editing indicators does not
+re-judge reports already screened.
+
+## Trying it against a local model (no API spend)
+
+Triage talks to Anthropic's Messages API, and LM Studio's local server speaks the same
+protocol, so a local model can stand in for Claude with no code changes -- useful for
+testing without paying per call. Results will differ from Claude's -- a smaller
+local model may extract less, or judge "does this overreach?" differently -- so treat
+this as a way to exercise the tool, and re-check findings before trusting them.
+
+1. In LM Studio, download a model with tool-use support and start the server (Developer
+   tab > Start Server, or `lms server start`).
+2. Load it with a **large context window**. LM Studio loads models on demand with a small
+   default (often 8,192 tokens), and a news article plus Triage's prompt can exceed that;
+   the request then fails with "exceeds the available context size". Load it yourself:
+   `lms load google/gemma-4-12b-qat -c 32768 --parallel 4 --ttl 86400`
+   (`--parallel` = how many requests it can run at once; `--ttl` keeps it from unloading
+   after an idle hour -- LM Studio would then load it again on demand, typically with its
+   default context, unless you've changed that default in the model's settings).
+3. Run `.\start-local.ps1` (add `-CheckOnly` to just verify the setup). It sets
+   `ANTHROPIC_BASE_URL`, `TRIAGE_MODEL` and `TRIAGE_MAX_CONCURRENCY` for that one process,
+   checks the server, model and context length first, and keeps results in
+   `./web-projects-local` so they never mix with Claude-produced findings. Each finding's
+   `model_version` records which model produced it.
+
+By hand (e.g. the CLI): set those variables in your shell -- see `.env.example` -- and run
+commands as usual. The search step still calls Tavily, which is billed separately from
+Anthropic.
 
 ## Running the notebook (no command line needed)
 
@@ -286,13 +359,19 @@ once after setup or after changing the prompts:
 
 ## Notes on scale and cost
 
-- Documents are processed sequentially, one AI call per document per stage (relevance,
-  then extraction for relevant documents only, then verification for documents with
-  new datapoints) -- so roughly 2-3 calls per relevant document, 1 call per
-  not-relevant one. Hundreds of documents will take a while; there's no concurrency
-  in this version.
+- One AI call per document per stage (relevance, then extraction for relevant
+  documents only, then verification for documents with new datapoints) -- so roughly
+  2-3 calls per relevant document and 1 per not-relevant one. (An optional keyword
+  pre-filter -- `keyword_prefilter: true` in `project.yaml`, or `TRIAGE_KEYWORD_PREFILTER=1` --
+  skips the call for any report that lacks your entity's name or an alias word for word.
+  It's cheaper for very large batches but silently misses variant spellings such as
+  "Hezbollah" for "Lebanese Hezbollah", so it's off by default; anything it skips is
+  always listed on the Screening tab.) Calls within a stage run
+  concurrently (8 at a time by default; set `model.max_concurrency` in `project.yaml`,
+  or `--max-concurrency` on the CLI, and lower it if you hit rate limits).
 - Reruns skip documents already processed at each stage, so an interrupted run (or
   Ctrl-C) can just be restarted -- use `--force` to reprocess everything instead.
-- There's no built-in accuracy scoring yet (comparing results against a hand-labeled
-  sample) -- that's a natural next addition once you have real results to calibrate
-  against.
+- Once you've confirmed/dismissed some findings, `triage score` shows how well the
+  pipeline's verdicts matched your decisions (see "Checking accuracy" above). What
+  isn't built yet is scoring against a hand-labeled sample of *documents*, which is
+  the only way to measure findings the pipeline missed.
