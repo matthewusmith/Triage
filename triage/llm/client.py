@@ -18,8 +18,9 @@ import time
 from typing import Callable, TypeVar
 
 from anthropic import Anthropic, APIStatusError, RateLimitError
-from dotenv import load_dotenv
 from pydantic import BaseModel, ValidationError
+
+from triage.env import load_env
 
 MAX_TOKENS_CEILING = 32000
 DEFAULT_MAX_TRUNCATION_RETRIES = 2
@@ -28,8 +29,6 @@ DEFAULT_MAX_RATE_LIMIT_RETRIES = 5
 
 T = TypeVar("T", bound=BaseModel)
 
-_dotenv_loaded = False
-
 
 class LLMCallFailure(RuntimeError):
     """Raised when a stage's LLM call can't be completed after retries. Callers catch
@@ -37,11 +36,19 @@ class LLMCallFailure(RuntimeError):
 
 
 def get_client() -> Anthropic:
-    global _dotenv_loaded
-    if not _dotenv_loaded:
-        load_dotenv()
-        _dotenv_loaded = True
+    """The Anthropic SDK reads ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL itself, which is
+    how Triage can be pointed at any Anthropic-compatible server (e.g. LM Studio's
+    local one) with no code change -- see .env.example."""
+    load_env()
     return Anthropic()
+
+
+def _is_context_overflow(exc: APIStatusError) -> bool:
+    """Local servers (LM Studio / llama.cpp) report a prompt that doesn't fit the loaded
+    context window as an HTTP 500, which this module otherwise treats as a transient
+    server error. Retrying can never help -- the same prompt is just as long the next
+    time -- so callers fail fast on it instead of backing off for a minute first."""
+    return "exceeds the available context size" in str(exc)
 
 
 def _retry_after_seconds(exc: APIStatusError) -> float | None:
@@ -104,6 +111,11 @@ def request_with_retries(
             # on retry -- a bad request stays bad).
             if not isinstance(exc, RateLimitError) and exc.status_code < 500:
                 raise
+            if _is_context_overflow(exc):
+                raise LLMCallFailure(
+                    f"{label}: the text is longer than the model's loaded context window. "
+                    "Reload the model with a larger context length (LM Studio: model settings > Context Length)."
+                ) from exc
             rate_limit_attempts += 1
             if rate_limit_attempts > max_rate_limit_retries:
                 raise LLMCallFailure(
@@ -189,6 +201,11 @@ def request_chat_reply(
         except APIStatusError as exc:
             if not isinstance(exc, RateLimitError) and exc.status_code < 500:
                 raise
+            if _is_context_overflow(exc):
+                raise LLMCallFailure(
+                    f"{label}: the text is longer than the model's loaded context window. "
+                    "Reload the model with a larger context length (LM Studio: model settings > Context Length)."
+                ) from exc
             rate_limit_attempts += 1
             if rate_limit_attempts > max_rate_limit_retries:
                 raise LLMCallFailure(

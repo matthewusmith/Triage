@@ -3,8 +3,10 @@ monkeypatched Tavily search -- proves search -> pipeline -> review -> export wor
 through the real HTTP surface, not just the underlying pipeline functions."""
 
 import io
+import threading
 import time
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -408,3 +410,429 @@ def test_chat_is_isolated_per_project(client, monkeypatch):
 
     assert len(client.get(f"/api/projects/{slug_a}/chat").get_json()["messages"]) == 2
     assert client.get(f"/api/projects/{slug_b}/chat").get_json()["messages"] == []
+
+
+# --- job failure reporting and the per-project run guard ---------------------------------
+
+
+def _good_pipeline_script():
+    return [
+        {"tool": RELEVANCE_TOOL_NAME, "input": {
+            "document_relevant": True,
+            "entities": [{"entity_name": "Test Group", "mentioned": True, "indicators_touched": ["financial_health"], "reason": "funding discussed"}],
+        }},
+        {"tool": EXTRACTION_TOOL_NAME, "input": {"datapoints": [{
+            "entity_name": "Test Group", "indicator_name": "financial_health",
+            "assessment": "Test Group secured a new funding partnership with a foreign government.",
+            "evidence_quote": "secured a major new funding partnership with a foreign government",
+        }]}},
+        {"tool": VERIFICATION_TOOL_NAME, "input": {"verdicts": [{"index": 0, "verdict": "supported", "note": ""}]}},
+        {"tool": SUMMARY_TOOL_NAME, "input": {"summary": "Test Group secured a new funding partnership."}},
+    ]
+
+
+def _invalid_relevance_script():
+    # request_with_retries gives up after 1 + 3 schema-validation retries, raising
+    # LLMCallFailure -- which the pass swallows per document, reporting it only via its
+    # RunSummary. (An empty input fails RelevanceResult's required fields.)
+    return [{"tool": RELEVANCE_TOOL_NAME, "input": {}} for _ in range(4)]
+
+
+def test_run_that_fails_a_document_is_not_reported_as_a_clean_done(client, monkeypatch):
+    monkeypatch.setattr(jobs, "get_client", lambda: FakeClient(_invalid_relevance_script()))
+
+    data = _submit_search(client).get_json()
+    job = _wait_for_job(client, data["job_id"])
+
+    assert job["status"] == "done", job
+    assert job["message"] != "Done."
+    assert "1 item" in job["message"]
+    assert len(job["failures"]) == 1
+    assert job["failures"][0]["stage"] == "relevance"
+    assert "example.com" in job["failures"][0]["error"] or "relevance:" in job["failures"][0]["error"]
+
+
+def test_clean_run_reports_no_failures(client):
+    data = _submit_search(client).get_json()
+    job = _wait_for_job(client, data["job_id"])
+
+    assert job["status"] == "done", job
+    assert job["failures"] == []
+    assert job["message"] == "Done."
+
+
+def test_rerunning_a_project_retries_documents_that_failed(client, monkeypatch):
+    # The failure banner tells the analyst that searching again retries what failed --
+    # this pins that a failed document is left unprocessed (not recorded as a verdict).
+    monkeypatch.setattr(jobs, "get_client", lambda: FakeClient(_invalid_relevance_script()))
+    first = _submit_search(client).get_json()
+    assert _wait_for_job(client, first["job_id"])["failures"]
+
+    monkeypatch.setattr(jobs, "get_client", lambda: FakeClient(_good_pipeline_script()))
+    second = _submit_search(client).get_json()
+    job = _wait_for_job(client, second["job_id"])
+
+    assert job["status"] == "done" and job["failures"] == [], job
+    overview = client.get(f"/api/projects/{first['project']}/overview").get_json()
+    assert overview["stats"]["datapoints_total"] == 1
+
+
+def test_second_run_on_a_busy_project_is_refused_until_the_first_finishes(client, monkeypatch, tmp_path):
+    started, release = threading.Event(), threading.Event()
+
+    def blocking_create(**kwargs):
+        started.set()
+        release.wait(timeout=10)
+        raise RuntimeError("released")
+
+    blocker = SimpleNamespace(messages=SimpleNamespace(create=blocking_create))
+    monkeypatch.setattr(jobs, "get_client", lambda: blocker)
+
+    first = _submit_search(client)
+    assert first.status_code == 200
+    first_data = first.get_json()
+    assert started.wait(timeout=5), "first job never reached its LLM call"
+
+    try:
+        # A repeat search is refused -- and must not rewrite project.yaml under the run.
+        config_path = tmp_path / "web-projects" / first_data["project"] / "project.yaml"
+        config_before = config_path.read_text(encoding="utf-8")
+        again = _submit_search(client, indicators=[{"name": "Leadership", "description": "Changed."}])
+        assert again.status_code == 409
+        assert again.get_json()["job_id"] == first_data["job_id"]
+        assert config_path.read_text(encoding="utf-8") == config_before
+
+        # So is an upload -- and the file must not be written to the project.
+        upload = client.post(
+            f"/api/projects/{first_data['project']}/reports",
+            data={"files": (io.BytesIO(b"Late upload text, long enough to count as usable."), "late.txt")},
+            content_type="multipart/form-data",
+        )
+        assert upload.status_code == 409
+        assert not (config_path.parent / "reports" / "late.txt").exists()
+    finally:
+        release.set()
+
+    # The blocked run ends in an error (the fake raises a non-LLM exception)...
+    assert _wait_for_job(client, first_data["job_id"])["status"] == "error"
+
+    # ...and an errored run must free the project, not lock it out for good.
+    monkeypatch.setattr(jobs, "get_client", lambda: FakeClient(_good_pipeline_script()))
+    retry = _submit_search(client)
+    assert retry.status_code == 200
+    assert _wait_for_job(client, retry.get_json()["job_id"])["status"] == "done"
+
+
+def test_finished_jobs_are_pruned_after_their_ttl(tmp_path):
+    old_dir, new_dir = tmp_path / "old", tmp_path / "new"
+    old_dir.mkdir()
+    new_dir.mkdir()
+
+    old_id = jobs._new_job(old_dir)
+    jobs._finish(old_dir, old_id)
+    jobs._set(old_id, finished_at=time.time() - jobs._FINISHED_JOB_TTL_SECONDS - 1)
+    assert jobs.get_job(old_id) is not None  # still readable until the next job is created
+
+    new_id = jobs._new_job(new_dir)
+    try:
+        assert jobs.get_job(old_id) is None
+        assert jobs.get_job(new_id) is not None
+    finally:
+        jobs._finish(new_dir, new_id)
+
+
+# --- review by report: queue endpoint, per-report info, Overview progress ---------------------
+
+
+def _seed_two_reports(client, tmp_path):
+    """Runs the fake search (report A: 'Example Coverage', 1 finding), then adds a second
+    report B with findings under two indicators, one of them flagged. Returns
+    (slug, doc_a, doc_b, a_ids, b_ids)."""
+    from triage.ingestion.loader import load_reports
+
+    resp = _submit_search(client)
+    slug = resp.get_json()["project"]
+    _wait_for_job(client, resp.get_json()["job_id"])
+    project = tmp_path / "web-projects" / slug
+
+    (project / "reports" / "second.txt").write_text(
+        "Source: https://other.example/story\nTitle: Second Coverage\nPublished: Tue, 02 Sep 2026\n\n"
+        "Test Group replaced its treasurer. Analysts remain unsure who now controls the accounts.",
+        encoding="utf-8",
+    )
+    with TriageStore(project / "triage.db") as store:
+        for doc in load_reports(project / "reports"):
+            store.insert_document(doc)
+        rows = store.datapoints_with_review()
+        a_ids = [r["id"] for r in rows]
+        doc_a = rows[0]["document_id"]
+        doc_b = next(d["id"] for d in store.all_documents() if d["filename"] == "second.txt")
+        b_ids = store.insert_datapoints(
+            doc_b,
+            [
+                Datapoint(entity_name="Test Group", indicator_name="leadership",
+                          assessment="The treasurer was replaced.", evidence_quote="replaced its treasurer",
+                          grounding_status=GroundingStatus.CONFIRMED),
+                Datapoint(entity_name="Test Group", indicator_name="financial_health",
+                          assessment="Control of the accounts is unclear.", evidence_quote="unsure who now controls",
+                          grounding_status=GroundingStatus.CONFIRMED),
+            ],
+            model_version="test", project_config_hash="test",
+        )
+        store.update_verification(b_ids[0], VerificationStatus.SUPPORTED, "")
+        store.update_verification(b_ids[1], VerificationStatus.OVERSTATED, "hedged in the source")
+    return slug, doc_a, doc_b, a_ids, b_ids
+
+
+def test_findings_response_describes_each_report_on_the_page(client, tmp_path):
+    slug, doc_a, doc_b, a_ids, b_ids = _seed_two_reports(client, tmp_path)
+
+    res = client.get(f"/api/projects/{slug}/findings?sort=by_report").get_json()
+    reports = res["reports"]
+
+    assert set(reports) == {str(doc_a), str(doc_b)}
+    assert reports[str(doc_a)]["title"] == "Example Coverage"
+    assert reports[str(doc_b)]["title"] == "Second Coverage"
+    assert reports[str(doc_b)]["outlet"] == "other.example"
+    b = reports[str(doc_b)]
+    assert (b["total"], b["reviewed"], b["flagged_unreviewed"]) == (2, 0, 1)
+    assert b["published"] == "Tue, 02 Sep 2026"
+
+    # By report, B (it has an unreviewed flagged finding) leads, and stays contiguous.
+    assert [f["document_id"] for f in res["findings"]] == [doc_b, doc_b, doc_a]
+
+
+def test_report_progress_ignores_the_active_filter(client, tmp_path):
+    slug, _doc_a, doc_b, _a, _b = _seed_two_reports(client, tmp_path)
+
+    res = client.get(f"/api/projects/{slug}/findings?indicator=leadership&sort=by_report").get_json()
+
+    assert [f["indicator_slug"] for f in res["findings"]] == ["leadership"]
+    assert res["reports"][str(doc_b)]["total"] == 2  # both of B's findings, not just the visible one
+
+
+def test_queue_is_the_whole_filtered_set_in_table_order_and_ignores_paging(client, tmp_path):
+    slug, doc_a, doc_b, a_ids, b_ids = _seed_two_reports(client, tmp_path)
+
+    queue = client.get(f"/api/projects/{slug}/findings/queue?sort=by_report").get_json()["queue"]
+    assert [q["document_id"] for q in queue] == [doc_b, doc_b, doc_a]
+
+    # Same order as the table, but not limited to its page size.
+    page = client.get(f"/api/projects/{slug}/findings?sort=by_report&page_size=1").get_json()
+    assert len(page["findings"]) == 1 and len(queue) == 3
+    assert page["findings"][0]["id"] == queue[0]["id"]
+
+    only_leadership = client.get(f"/api/projects/{slug}/findings/queue?indicator=leadership&sort=by_report").get_json()["queue"]
+    assert [q["id"] for q in only_leadership] == [b_ids[0]]
+
+    only_b = client.get(f"/api/projects/{slug}/findings/queue?document_id={doc_b}").get_json()["queue"]
+    assert {q["id"] for q in only_b} == set(b_ids)
+
+
+def test_queue_review_filter_drops_decided_findings(client, tmp_path):
+    slug, _doc_a, _doc_b, _a, b_ids = _seed_two_reports(client, tmp_path)
+    client.post(f"/api/projects/{slug}/findings/{b_ids[0]}/review", json={"status": "confirmed", "note": ""})
+
+    queue = client.get(f"/api/projects/{slug}/findings/queue?review=unreviewed&sort=by_report").get_json()["queue"]
+
+    assert b_ids[0] not in [q["id"] for q in queue]
+    assert len(queue) == 2
+
+
+def test_overview_lists_reports_in_review_order_with_progress(client, tmp_path):
+    slug, doc_a, doc_b, a_ids, b_ids = _seed_two_reports(client, tmp_path)
+
+    sources = client.get(f"/api/projects/{slug}/overview").get_json()["sources"]
+    assert [s["document_id"] for s in sources] == [doc_b, doc_a]  # flagged-unreviewed first
+    assert sources[0]["title"] == "Second Coverage"
+    assert (sources[0]["count"], sources[0]["reviewed"], sources[0]["flagged_unreviewed"]) == (2, 0, 1)
+    assert (sources[1]["count"], sources[1]["reviewed"], sources[1]["flagged_unreviewed"]) == (1, 0, 0)
+
+    # Decide the flagged one and everything in A: A (finished) sinks below B (work left).
+    client.post(f"/api/projects/{slug}/findings/{b_ids[1]}/review", json={"status": "dismissed", "note": ""})
+    for finding_id in a_ids:
+        client.post(f"/api/projects/{slug}/findings/{finding_id}/review", json={"status": "confirmed", "note": ""})
+
+    sources = client.get(f"/api/projects/{slug}/overview").get_json()["sources"]
+    assert [s["document_id"] for s in sources] == [doc_b, doc_a]
+    assert (sources[0]["reviewed"], sources[0]["flagged_unreviewed"]) == (1, 0)
+    assert sources[1]["reviewed"] == sources[1]["count"]
+
+
+def test_a_missing_report_file_does_not_break_the_findings_page(client, tmp_path):
+    slug, _doc_a, doc_b, _a, _b = _seed_two_reports(client, tmp_path)
+    (tmp_path / "web-projects" / slug / "reports" / "second.txt").unlink()
+
+    resp = client.get(f"/api/projects/{slug}/findings?sort=by_report")
+
+    assert resp.status_code == 200
+    assert resp.get_json()["reports"][str(doc_b)]["title"] == "second.txt"
+
+
+# --- Screening tab: every retrieved report, why it was or wasn't used, and re-checking -----------
+
+NOT_RELEVANT_TEXT = "Source: https://blog.example/x\nTitle: Passing Mention\n\nOfficials mentioned Test Group briefly. Its treasurer resigned after an audit found irregularities."
+SKIPPED_TEXT = "Source: https://news.example/y\nTitle: Skipped Story\n\nThe group's treasurer was replaced after an audit found irregularities in the accounts."
+
+
+def _seed_screening(client, tmp_path):
+    """After the fake search (report A: used, 1 finding), adds: B judged not relevant by the
+    model, C skipped by the keyword pre-filter (recorded as such), D unreadable (empty).
+    Returns (slug, ids) where ids maps a short name to a document id."""
+    from triage.config import load_project_config
+    from triage.entity_scan import scan_for_entities
+    from triage.ingestion.loader import load_reports
+    from triage.schema import RelevanceResult
+
+    resp = _submit_search(client)
+    slug = resp.get_json()["project"]
+    _wait_for_job(client, resp.get_json()["job_id"])
+    project = tmp_path / "web-projects" / slug
+    (project / "reports" / "b-notrel.txt").write_text(NOT_RELEVANT_TEXT, encoding="utf-8")
+    (project / "reports" / "c-skipped.txt").write_text(SKIPPED_TEXT, encoding="utf-8")
+    (project / "reports" / "d-empty.txt").write_text("", encoding="utf-8")
+    config = load_project_config(project / "project.yaml")
+
+    with TriageStore(project / "triage.db") as store:
+        for doc in load_reports(project / "reports"):
+            store.insert_document(doc)
+        ids = {d["filename"]: d["id"] for d in store.all_documents()}
+        b_text = NOT_RELEVANT_TEXT
+        store.insert_relevance_verdict(
+            ids["b-notrel.txt"],
+            RelevanceResult.model_validate({"document_relevant": False, "entities": [
+                {"entity_name": "Test Group", "mentioned": True, "indicators_touched": [],
+                 "reason": "Mentions the group only in passing."}]}),
+            model_version="test", project_config_hash=config.config_hash(),
+            entity_scan_hits=scan_for_entities(b_text, config),
+        )
+        store.insert_relevance_verdict_fastpath(
+            ids["c-skipped.txt"], scan_for_entities(SKIPPED_TEXT, config), project_config_hash=config.config_hash()
+        )
+    a = next(name for name in ids if name.startswith("tavily-"))
+    return slug, {"a": ids[a], "b": ids["b-notrel.txt"], "c": ids["c-skipped.txt"], "d": ids["d-empty.txt"]}
+
+
+def test_screening_lists_every_report_with_its_outcome_and_the_models_reasoning(client, tmp_path):
+    slug, ids = _seed_screening(client, tmp_path)
+
+    data = client.get(f"/api/projects/{slug}/screening").get_json()
+
+    assert data["funnel"] == {
+        "skipped": 1, "not_relevant": 1, "unjudged": 0, "unreadable": 1, "no_findings": 0, "used": 1, "total": 4,
+    }
+    # Cases needing a look come first: skipped, not relevant, unreadable, then used.
+    assert [r["document_id"] for r in data["reports"]] == [ids["c"], ids["b"], ids["d"], ids["a"]]
+
+    by_id = {r["document_id"]: r for r in data["reports"]}
+    skipped, notrel, empty, used = by_id[ids["c"]], by_id[ids["b"]], by_id[ids["d"]], by_id[ids["a"]]
+    assert (skipped["outcome"], skipped["action"], skipped["title"]) == ("skipped", "ask_model", "Skipped Story")
+    assert skipped["origin"] == "upload"
+    assert (notrel["outcome"], notrel["action"]) == ("not_relevant", "include")
+    assert notrel["reason"] == "Mentions the group only in passing."
+    assert notrel["mentions"][0]["mentioned"] is True and notrel["mentions"][0]["indicators_touched"] == []
+    assert (empty["outcome"], empty["action"]) == ("unreadable", None)
+    assert (used["outcome"], used["action"], used["finding_count"], used["origin"]) == ("used", None, 1, "search")
+    assert used["indicators_touched"] == ["financial_health"] and used["finding_indicators"] == ["financial_health"]
+
+    assert data["searches"] == {"runs": 1, "fetched": 1, "discarded_too_short": 0}
+    assert data["keyword_prefilter"] is False
+    assert [i["slug"] for i in data["indicators"]] == ["financial_health"]
+    assert data["indicators"][0]["description"] == "Evidence of funding."
+    assert data["entities"] == [{"name": "Test Group", "aliases": []}]
+
+
+@pytest.mark.parametrize("body,fragment", [
+    ({"action": "nope", "document_ids": [1]}, "action must be"),
+    ({"action": "ask_model", "document_ids": []}, "non-empty list"),
+    ({"action": "ask_model", "document_ids": ["x"]}, "non-empty list"),
+    ({"action": "ask_model", "document_ids": [999999]}, "Unknown report"),
+])
+def test_recheck_rejects_malformed_requests(client, tmp_path, body, fragment):
+    slug, _ids = _seed_screening(client, tmp_path)
+    resp = client.post(f"/api/projects/{slug}/screening/recheck", json=body)
+    assert resp.status_code == 400 and fragment in resp.get_json()["error"]
+
+
+def test_recheck_refuses_an_action_that_doesnt_apply_to_the_reports_state(client, tmp_path):
+    slug, ids = _seed_screening(client, tmp_path)
+
+    def post(action, key):
+        return client.post(f"/api/projects/{slug}/screening/recheck", json={"action": action, "document_ids": [ids[key]]})
+
+    assert post("ask_model", "a").status_code == 400      # already used
+    assert post("ask_model", "b").status_code == 400      # the model already read it and said no
+    assert post("include", "c").status_code == 400        # never read by the model: ask it, don't override it
+    assert post("include", "d").status_code == 400        # unreadable
+    assert post("include", "a").status_code == 400
+
+
+def test_recheck_is_refused_while_another_run_is_in_progress(client, tmp_path, monkeypatch):
+    slug, ids = _seed_screening(client, tmp_path)
+    monkeypatch.setattr(jobs, "active_job_id", lambda project_dir: "busy-job")
+
+    resp = client.post(f"/api/projects/{slug}/screening/recheck", json={"action": "ask_model", "document_ids": [ids["c"]]})
+
+    assert resp.status_code == 409 and resp.get_json()["job_id"] == "busy-job"
+
+
+def _finding_script(quote, assessment):
+    return [
+        {"tool": EXTRACTION_TOOL_NAME, "input": {"datapoints": [{
+            "entity_name": "Test Group", "indicator_name": "financial_health",
+            "assessment": assessment, "evidence_quote": quote}]}},
+        {"tool": VERIFICATION_TOOL_NAME, "input": {"verdicts": [{"index": 0, "verdict": "supported", "note": ""}]}},
+        {"tool": SUMMARY_TOOL_NAME, "input": {"summary": "Updated roll-up."}},
+    ]
+
+
+def test_asking_the_model_about_a_skipped_report_can_turn_it_into_findings(client, tmp_path, monkeypatch):
+    slug, ids = _seed_screening(client, tmp_path)
+    script = [{"tool": RELEVANCE_TOOL_NAME, "input": {
+        "document_relevant": True,
+        "entities": [{"entity_name": "Test Group", "mentioned": True, "indicators_touched": ["financial_health"],
+                      "reason": "Discusses irregularities in the accounts."}]}}]
+    script += _finding_script("audit found irregularities in the accounts", "An audit found irregularities in the accounts.")
+    fake = FakeClient(script)
+    monkeypatch.setattr(jobs, "get_client", lambda: fake)
+
+    resp = client.post(f"/api/projects/{slug}/screening/recheck", json={"action": "ask_model", "document_ids": [ids["c"]]})
+    assert resp.status_code == 200
+    job = _wait_for_job(client, resp.get_json()["job_id"])
+    assert job["status"] == "done" and job["failures"] == [], job
+
+    report = next(r for r in client.get(f"/api/projects/{slug}/screening").get_json()["reports"] if r["document_id"] == ids["c"])
+    assert (report["outcome"], report["finding_count"], report["verdict_source"]) == ("used", 1, "llm")
+    assert report["reason"] == "Discusses irregularities in the accounts."
+    overview = client.get(f"/api/projects/{slug}/overview").get_json()
+    assert overview["stats"]["datapoints_total"] == 2   # the original report's finding + this one
+
+
+def test_including_a_not_relevant_report_extracts_from_it_and_keeps_the_original_verdict(client, tmp_path, monkeypatch):
+    slug, ids = _seed_screening(client, tmp_path)
+    fake = FakeClient(_finding_script("treasurer resigned after an audit found irregularities",
+                                      "The treasurer resigned after an audit."))
+    monkeypatch.setattr(jobs, "get_client", lambda: fake)
+
+    resp = client.post(f"/api/projects/{slug}/screening/recheck", json={"action": "include", "document_ids": [ids["b"]]})
+    job = _wait_for_job(client, resp.get_json()["job_id"])
+    assert job["status"] == "done" and job["failures"] == [], job
+
+    report = next(r for r in client.get(f"/api/projects/{slug}/screening").get_json()["reports"] if r["document_id"] == ids["b"])
+    assert (report["outcome"], report["finding_count"]) == ("used", 1)
+    assert report["included_by_analyst"] is True and report["verdict_source"] == "analyst_override"
+    assert report["prior_source"] == "llm" and report["overridden_at"]
+    # The model's own reasoning is still there for the analyst to see.
+    assert report["reason"] == "Mentions the group only in passing."
+    assert all(call["tool_choice"]["name"] != RELEVANCE_TOOL_NAME for call in fake.calls)   # no relevance re-ask
+
+
+def test_including_a_report_the_model_finds_nothing_in_says_so_instead_of_pretending(client, tmp_path, monkeypatch):
+    slug, ids = _seed_screening(client, tmp_path)
+    monkeypatch.setattr(jobs, "get_client", lambda: FakeClient([{"tool": EXTRACTION_TOOL_NAME, "input": {"datapoints": []}}]))
+
+    resp = client.post(f"/api/projects/{slug}/screening/recheck", json={"action": "include", "document_ids": [ids["b"]]})
+    assert _wait_for_job(client, resp.get_json()["job_id"])["status"] == "done"
+
+    report = next(r for r in client.get(f"/api/projects/{slug}/screening").get_json()["reports"] if r["document_id"] == ids["b"])
+    assert (report["outcome"], report["finding_count"], report["included_by_analyst"]) == ("no_findings", 0, True)

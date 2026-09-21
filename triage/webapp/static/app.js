@@ -107,7 +107,18 @@ var state = {
   findingsTotal: 0,
   findingsPage: 1,
   findingsPageSize: 50,
-  findingsSort: 'needs_review_first',
+  // Report-first by default: one report's findings sit together, so reviewing walks a
+  // report once instead of revisiting it under each indicator.
+  findingsSort: 'by_report',
+  // Per-report title/outlet/progress for the reports on the current findings page,
+  // keyed by document id (string) -- from the /findings response.
+  findingsReports: {},
+  // The reader's navigation list: [{id, document_id}], a snapshot taken when a review
+  // starts (from Overview, a report row, or a table row). Deliberately separate from
+  // state.findings, which is only the current page of the table.
+  queue: [],
+  // Index in `queue` of the last finding actually worked through (-1 = none yet).
+  queueCursor: -1,
   selectedFindingIds: [],
   autoTriageCount: 0,
   autoTriageBusy: false,
@@ -119,12 +130,26 @@ var state = {
   reportSiblings: [],
   reportError: null,
   toast: null,
+  // Set when a run finishes but some documents/steps failed after retries: the run is
+  // "done", yet its result set is incomplete. Tied to a project slug so it doesn't
+  // follow the analyst into a different entity's results.
+  runNotice: null,
   uploadBusy: false,
   projects: [],
   projectsLoaded: false,
   expandedProjectSlug: null,
   expandedRuns: null,
   sidebarOpen: false,
+  // Screening tab: what happened to every retrieved report (see /screening). Loaded when
+  // the tab is opened; `screeningFilter` is an outcome or 'all'; `screeningExpanded`
+  // maps document id -> true for rows showing their full per-entity reasoning.
+  screening: null,
+  screeningError: null,
+  screeningFilter: 'all',
+  screeningExpanded: {},
+  screeningIndicatorsOpen: false,
+  screeningBusy: false,
+  screeningScrollY: null,
   chatMessages: [],
   chatCitations: {},
   chatLoaded: false,
@@ -144,6 +169,17 @@ function isTimeframeValid() {
 
 function hasValidIndicators() {
   return state.indicators.some(function (i) { return i.name.trim() && i.description.trim(); });
+}
+
+// Typing in an indicator field deliberately doesn't call render() (a re-render would
+// drop focus mid-word), so the submit button's disabled state and the "add an
+// indicator" hint -- both computed at render time -- have to be refreshed in place.
+function syncSearchValidity() {
+  var ok = hasValidIndicators();
+  var hint = document.getElementById('indicator-hint');
+  if (hint) hint.hidden = ok;
+  var btn = document.getElementById('btn-submit-search');
+  if (btn) btn.disabled = !(ok && isTimeframeValid()) || state.jobActive;
 }
 
 function loadExampleProject() {
@@ -297,6 +333,15 @@ function selectProject(slug) {
   state.sidebarOpen = false;
   state.overview = null;
   state.findings = [];
+  state.findingsReports = {};
+  state.queue = [];
+  state.queueCursor = -1;
+  state.screening = null;
+  state.screeningError = null;
+  state.screeningFilter = 'all';
+  state.screeningExpanded = {};
+  state.screeningIndicatorsOpen = false;
+  state.screeningBusy = false;
   state.findingsTotal = 0;
   state.findingsPage = 1;
   state.selectedFindingIds = [];
@@ -427,9 +472,7 @@ function renderSearchView() {
       '<div style="margin-bottom:12px;"><label class="field-label" style="margin-bottom:4px;">Indicators</label>' +
         '<p style="margin:0;font-size:13px;color:var(--ink-muted);">What do you want to know about this group? Add as many as you need.</p></div>' +
       '<div style="display:flex;flex-direction:column;gap:12px;margin-bottom:14px;">' + indicatorRows + '</div>' +
-      (!hasValidIndicators()
-        ? '<p style="font-size:13px;color:var(--overstated-fg);margin:0 0 14px;">Add at least one indicator with a name and description to continue.</p>'
-        : '') +
+      '<p id="indicator-hint" style="font-size:13px;color:var(--overstated-fg);margin:0 0 14px;"' + (hasValidIndicators() ? ' hidden' : '') + '>Add at least one indicator with a name and description to continue.</p>' +
       '<button id="btn-add-indicator" class="ghost-btn" style="margin-bottom:36px;">' + icon('plus') + ' Add indicator</button>' +
 
       '<div style="margin-bottom:12px;"><label class="field-label" style="margin-bottom:4px;">Timeframe</label>' +
@@ -452,8 +495,8 @@ function renderResultsView() {
   var ov = state.overview;
   if (!ov) return '<div class="page"><p>Loading…</p></div>';
 
-  var TAB_LABELS = { overview: 'Overview', findings: 'Findings', chat: 'Chat' };
-  var tabs = ['overview', 'findings', 'chat'].map(function (t) {
+  var TAB_LABELS = { overview: 'Overview', findings: 'Findings', screening: 'Screening', chat: 'Chat' };
+  var tabs = ['overview', 'findings', 'screening', 'chat'].map(function (t) {
     var active = state.resultsTab === t;
     return '<button class="results-tab" data-tab="' + t + '" style="padding:10px 18px;font-size:14px;font-weight:600;border:none;border-radius:6px 6px 0 0;cursor:pointer;background:' +
       (active ? 'var(--accent)' : 'transparent') + ';color:' + (active ? '#fff' : 'var(--ink-muted)') + ';">' +
@@ -464,6 +507,7 @@ function renderResultsView() {
 
   var body = state.resultsTab === 'overview' ? renderOverviewTab(ov)
     : state.resultsTab === 'findings' ? renderFindingsTab()
+    : state.resultsTab === 'screening' ? renderScreeningTab()
     : renderChatTab();
 
   return (
@@ -476,13 +520,41 @@ function renderResultsView() {
         '</div>' +
       '</div>' +
       '<p style="font-size:14px;color:var(--ink-muted);margin:0 0 24px;">' +
-        stats.documents_ok + ' reports reviewed &middot; ' + stats.datapoints_total + ' findings extracted' +
+        stats.documents_total + (stats.documents_total === 1 ? ' report' : ' reports') + ' retrieved &middot; ' +
+        ov.sources.length + ' with findings &middot; ' + stats.datapoints_total + ' findings extracted' +
       '</p>' +
+      renderRunNotice() +
       '<div style="display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:28px;">' + tabs + '</div>' +
       body +
       (state.searchCriteriaOpen ? renderSearchCriteriaModal(ov) : '') +
     '</div>'
   );
+}
+
+var RUN_NOTICE_MAX_LISTED = 5;
+var RUN_NOTICE_MAX_ERROR_CHARS = 160;
+var RUN_STAGE_NAMES = {
+  relevance: 'Relevance check', extracting: 'Extraction', verifying: 'Verification', summarizing: 'Summary'
+};
+
+// A run that finished with failures is not a clean "done": the findings below may be
+// missing whatever couldn't be processed. Kept on screen until the analyst dismisses it.
+function renderRunNotice() {
+  var n = state.runNotice;
+  if (!n || n.slug !== state.projectSlug) return '';
+  var items = n.failures.slice(0, RUN_NOTICE_MAX_LISTED).map(function (f) {
+    var err = f.error.length > RUN_NOTICE_MAX_ERROR_CHARS ? f.error.slice(0, RUN_NOTICE_MAX_ERROR_CHARS) + '…' : f.error;
+    return '<li><strong>' + esc(RUN_STAGE_NAMES[f.stage] || f.stage) + '</strong> &middot; ' + esc(err) + '</li>';
+  }).join('');
+  var more = n.failures.length > RUN_NOTICE_MAX_LISTED
+    ? '<li>…and ' + (n.failures.length - RUN_NOTICE_MAX_LISTED) + ' more.</li>' : '';
+  return '<div class="warning-banner" role="alert">' +
+    '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">' +
+      '<div><p style="margin:0 0 6px;font-weight:600;">' + esc(n.message) + '</p>' +
+      '<p style="margin:0 0 6px;">These results may be incomplete. Running the search again retries them.</p>' +
+      '<ul style="margin:0;padding-left:18px;">' + items + more + '</ul></div>' +
+      '<button id="btn-dismiss-run-notice" class="icon-btn" aria-label="Dismiss this notice">' + icon('x') + '</button>' +
+    '</div></div>';
 }
 
 function renderSearchCriteriaModal(ov) {
@@ -534,25 +606,58 @@ function renderOverviewTab(ov) {
     '</div>';
   }).join('');
 
+  // Listed in the order a review session will visit them (reports with an unreviewed
+  // flagged finding first, finished ones last -- the server sorts them that way).
+  var reportsLeft = ov.sources.filter(function (s) { return s.reviewed < s.count; }).length;
+  var anyReviewed = ov.sources.some(function (s) { return s.reviewed > 0; });
+
   var sources = ov.sources.map(function (src) {
-    return '<div class="source-row open-source" data-filename="' + esc(src.filename) + '">' +
+    var done = src.reviewed >= src.count;
+    var progress = done
+      ? 'All ' + src.count + (src.count === 1 ? ' finding' : ' findings') + ' reviewed'
+      : src.count + (src.count === 1 ? ' finding' : ' findings') + ' &middot; ' + src.reviewed + ' reviewed';
+    var flagged = src.flagged_unreviewed
+      ? '<p class="source-flagged">' + src.flagged_unreviewed + ' flagged, not yet reviewed</p>' : '';
+    return '<div class="source-row open-source' + (done ? ' done' : '') + '" data-doc-id="' + src.document_id + '" role="button" tabindex="0">' +
       '<div><p class="outlet">' + esc(src.outlet || src.title) + '</p><p class="title">' + esc(src.title) + '</p></div>' +
-      '<div class="meta"><p style="margin:0 0 3px;">' + esc(src.published || '') + '</p><p style="margin:0;">' + src.count + (src.count === 1 ? ' finding' : ' findings') + '</p></div>' +
+      '<div class="meta"><p style="margin:0 0 3px;">' + esc(src.published || '') + '</p><p style="margin:0;">' + progress + '</p>' + flagged + '</div>' +
     '</div>';
   }).join('');
+
+  var startLabel = reportsLeft === 0 ? 'Review all findings again →'
+    : anyReviewed ? 'Continue reviewing · ' + reportsLeft + (reportsLeft === 1 ? ' report' : ' reports') + ' left →'
+    : 'Start reviewing →';
 
   return (
     '<p class="section-label">By indicator</p>' +
     '<div class="card-grid">' + cards + '</div>' +
-    '<p class="section-label">Reports returned</p>' +
+    '<p class="section-label">Reports with findings</p>' +
+    '<p class="section-sub">' + ov.sources.length + ' of ' + ov.stats.documents_total + ' retrieved ' +
+      (ov.stats.documents_total === 1 ? 'report' : 'reports') + ' produced findings. ' +
+      '<button type="button" id="btn-open-screening" class="link-btn">See how every report was screened →</button></p>' +
     '<div class="source-list">' + (sources || '<p style="padding:14px 18px;color:var(--ink-faint);font-size:13px;">No reports yet.</p>') + '</div>' +
-    '<button id="btn-start-reviewing" class="primary-btn" style="width:100%;text-align:left;">Start reviewing →</button>'
+    '<button id="btn-start-reviewing" class="primary-btn" style="width:100%;text-align:left;">' + startLabel + '</button>'
   );
 }
 
 function reviewLabelFor(f) {
   if (f.review_status === 'confirmed' && f.review_source === 'auto_rule') return 'Confirmed (auto)';
   return f.review_status.charAt(0).toUpperCase() + f.review_status.slice(1);
+}
+
+function renderReportGroupRow(documentId) {
+  var info = state.findingsReports[String(documentId)];
+  if (!info) return '';
+  var progress = info.total + (info.total === 1 ? ' finding' : ' findings') + ' &middot; ' + info.reviewed + ' reviewed' +
+    (info.flagged_unreviewed ? ' &middot; ' + info.flagged_unreviewed + ' flagged' : '');
+  var done = info.reviewed >= info.total;
+  return '<tr class="report-group-row"><td colspan="6"><div class="report-group">' +
+    '<div><p class="report-group-title">' + esc(info.title) + '</p>' +
+      '<p class="report-group-meta">' + esc(info.outlet || '') + (info.outlet && info.published ? ' &middot; ' : '') + esc(info.published || '') + '</p></div>' +
+    '<div class="report-group-actions"><span class="report-group-progress">' + progress + '</span>' +
+      '<button type="button" class="secondary-btn review-report-btn" data-doc-id="' + documentId + '">' +
+        (done ? 'Review again' : 'Review this report') + ' →</button></div>' +
+  '</div></td></tr>';
 }
 
 function renderFindingsTab() {
@@ -585,6 +690,7 @@ function renderFindingsTab() {
     { value: 'dismissed', label: 'Dismissed' }
   ];
   var sortOptions = [
+    { value: 'by_report', label: 'By report' },
     { value: 'needs_review_first', label: 'Needs review first' },
     { value: 'default', label: 'Default order' }
   ];
@@ -592,11 +698,21 @@ function renderFindingsTab() {
   var allOnPageSelected = state.findings.length > 0 &&
     state.findings.every(function (f) { return state.selectedFindingIds.indexOf(f.id) !== -1; });
 
+  // Sorted by report, each report's rows sit under a header naming it and showing how
+  // far along it is -- the unit of work, rather than a flat run of findings.
+  var byReport = state.findingsSort === 'by_report';
+  var lastDocumentId = null;
+
   var rows = state.findings.map(function (f) {
     var sc = STATUS_COLORS[f.verification_status] || STATUS_COLORS.supported;
     var rc = REVIEW_COLORS[f.review_status] || REVIEW_COLORS.unreviewed;
     var checked = state.selectedFindingIds.indexOf(f.id) !== -1;
-    return '<tr class="finding-row" data-id="' + f.id + '">' +
+    var groupRow = '';
+    if (byReport && f.document_id !== lastDocumentId) {
+      lastDocumentId = f.document_id;
+      groupRow = renderReportGroupRow(f.document_id);
+    }
+    return groupRow + '<tr class="finding-row" data-id="' + f.id + '">' +
       '<td style="width:22px;"><input type="checkbox" class="row-select" data-id="' + f.id + '" aria-label="Select finding"' + (checked ? ' checked' : '') + '></td>' +
       '<td style="width:150px;font-size:13px;color:var(--ink-muted);">' + esc(f.indicator) + '</td>' +
       '<td><p class="finding-assessment">' + esc(f.assessment) + '</p><p class="finding-quote">&ldquo;' + esc(f.evidence_quote.slice(0, 110)) + (f.evidence_quote.length > 110 ? '…' : '') + '&rdquo;</p></td>' +
@@ -656,6 +772,223 @@ function renderFindingsTab() {
   );
 }
 
+/* ---------- screening (what happened to every retrieved report, and why) ---------- */
+
+// The app's 'unreviewed' pill color (#A69C8B on tan, ~2.3:1) is too faint for a verdict
+// an analyst needs to read, so the neutral outcomes use the muted ink color instead (~5:1).
+var SCREENING_NEUTRAL = { bg: 'var(--unreviewed-bg)', fg: 'var(--ink-muted)' };
+
+// Text + color together (never color alone). "Skipped" gets the caution color because a
+// report the model never saw is the outcome most likely to hide something that matters.
+var SCREENING_OUTCOMES = {
+  skipped:      { label: 'Skipped',               chip: 'Skipped (name not found)', colors: STATUS_COLORS.overstated },
+  not_relevant: { label: 'Not relevant',          chip: 'Judged not relevant',      colors: SCREENING_NEUTRAL },
+  unjudged:     { label: 'Not judged yet',        chip: 'Not judged yet',           colors: SCREENING_NEUTRAL },
+  unreadable:   { label: 'Unreadable',            chip: 'Unreadable',               colors: SCREENING_NEUTRAL },
+  no_findings:  { label: 'Relevant, no findings', chip: 'Relevant, no findings',    colors: SCREENING_NEUTRAL },
+  used:         { label: 'Used',                  chip: 'Used',                     colors: STATUS_COLORS.supported }
+};
+var SCREENING_ORDER = ['skipped', 'not_relevant', 'unjudged', 'unreadable', 'no_findings', 'used'];
+
+var SCREENING_EXPLAINERS = {
+  all: 'Every report Triage retrieved for this entity, what it decided about each, and why. Reports that most need a look are listed first.',
+  skipped: 'The keyword pre-filter found neither the entity name nor any alias, word for word, in these reports, so the model was never asked about them. A variant spelling (“Hezbollah” for “Lebanese Hezbollah”) is the usual cause — worth a look.',
+  not_relevant: 'The model read each of these and judged that it doesn’t discuss any of your indicators for the entity. Its reasoning is shown; if you disagree, include the report and it will be sent through extraction.',
+  unjudged: 'These readable reports have no verdict yet — a run may still be going, or the model call for them failed.',
+  unreadable: 'No usable text could be read from these files, so they were never judged.',
+  no_findings: 'Judged relevant (or included by you), but extraction found no specific finding to record.',
+  used: 'Judged relevant; their findings are in the Findings tab.'
+};
+
+function loadScreening() {
+  var slug = state.projectSlug;
+  return apiGet('/api/projects/' + slug + '/screening').then(function (data) {
+    if (state.projectSlug !== slug) return; // analyst moved on before this resolved
+    state.screening = data;
+    state.screeningError = null;
+  }).catch(function (err) {
+    if (state.projectSlug !== slug) return;
+    state.screeningError = err.message || 'Could not load the screening details.';
+  });
+}
+
+function openScreeningTab() {
+  state.resultsTab = 'screening';
+  scrollToTop();
+  render();
+  loadScreening().then(render);
+}
+
+// Sends the given reports back through the pipeline: 'ask_model' (relevance on exactly
+// these, for reports the model never saw) or 'include' (analyst override of a "not
+// relevant" verdict). One background job; pollJob keeps the progress line live and
+// surfaces any per-report failure through the usual run notice.
+function runRecheck(action, ids) {
+  if (!ids.length || state.screeningBusy || state.jobActive) return;
+  state.screeningBusy = true;
+  state.jobMessage = 'Starting…';
+  render();
+  apiPost('/api/projects/' + state.projectSlug + '/screening/recheck', { action: action, document_ids: ids })
+    .then(function (res) {
+      pollJob(res.job_id, function () {
+        state.screeningBusy = false;
+        Promise.all([loadScreening(), loadOverview(), loadProjects()]).then(render).catch(render);
+      });
+    })
+    .catch(function (err) { state.screeningBusy = false; state.toast = err.message; render(); });
+}
+
+function screeningSourceLine(r) {
+  if (r.verdict_source === 'analyst_override') {
+    return 'You included this report' + (r.overridden_at ? ' on ' + formatShortDateTime(r.overridden_at) : '') +
+      '. The model had judged it not relevant.';
+  }
+  if (r.verdict_source === 'scan_fastpath') return 'Skipped by the keyword pre-filter — no model call was made.';
+  if (r.verdict_source === 'llm') {
+    return 'Judged by ' + (r.model_version || 'the model') + (r.judged_at ? ' on ' + formatShortDateTime(r.judged_at) : '') + '.';
+  }
+  return 'No verdict recorded.';
+}
+
+function renderScreeningDetail(r, indicatorName, s) {
+  var parts = [];
+  if (r.outcome === 'skipped') {
+    var looked = s.entities.map(function (e) {
+      return '<strong>' + esc(e.name) + '</strong>' + (e.aliases.length ? ' (aliases: ' + e.aliases.map(esc).join(', ') + ')' : ' (no aliases listed)');
+    }).join('; ');
+    parts.push('<p class="screening-detail-line">The pre-filter looked for, word for word: ' + looked + '.</p>');
+  } else if (r.mentions.length) {
+    parts.push('<table class="screening-mentions"><thead><tr><th>Entity</th><th>Mentioned</th><th>Indicators touched</th><th>The model’s reason</th></tr></thead><tbody>' +
+      r.mentions.map(function (m) {
+        return '<tr><td>' + esc(m.entity) + '</td><td>' + (m.mentioned ? 'Yes' : 'No') + '</td>' +
+          '<td>' + (m.indicators_touched.length ? m.indicators_touched.map(function (i) { return esc(indicatorName[i] || i); }).join(', ') : 'None') + '</td>' +
+          '<td>' + esc(m.reason) + (m.scan_disagreement ? ' <span class="screening-tag screening-tag-warn">Name found in the text, but the model said it wasn’t mentioned</span>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table>');
+  }
+  parts.push('<p class="screening-detail-line">' + esc(screeningSourceLine(r)) + '</p>');
+  if (r.stale) {
+    parts.push('<p class="screening-detail-line">Your indicators have changed since the model judged this report, so its verdict may not reflect the current list.</p>');
+  }
+  return '<div class="screening-detail">' + parts.join('') + '</div>';
+}
+
+function renderScreeningRow(r, indicatorName, s) {
+  var o = SCREENING_OUTCOMES[r.outcome];
+  var expanded = !!state.screeningExpanded[r.document_id];
+  var busy = state.screeningBusy || state.jobActive;
+
+  var tags = '';
+  if (r.included_by_analyst) tags += '<span class="screening-tag">Included by you</span>';
+  if (r.stale) tags += '<span class="screening-tag screening-tag-warn">Judged against an earlier indicator list</span>';
+
+  var reason;
+  if (r.outcome === 'skipped') reason = 'Neither the name nor an alias appears in the text, so the model was never asked.';
+  else if (r.outcome === 'unreadable') reason = 'No usable text could be read from this file.';
+  else if (r.outcome === 'unjudged') reason = 'The model hasn’t judged this report yet.';
+  else reason = r.reason ? '“' + r.reason + '”' : 'The model gave no reason.';
+
+  var touched = r.indicators_touched.map(function (slug) {
+    return '<span class="detail-chip">' + esc(indicatorName[slug] || slug) + '</span>';
+  }).join('');
+  var findings = r.finding_count
+    ? '<span class="screening-findings">' + r.finding_count + (r.finding_count === 1 ? ' finding' : ' findings') + '</span>' : '';
+  var meta = [r.outlet, r.published, r.origin === 'upload' ? 'Uploaded by you' : ''].filter(Boolean).map(esc).join(' &middot; ');
+
+  var actions = '<button type="button" class="ghost-btn screening-read" data-doc-id="' + r.document_id + '">Read report</button>';
+  if (r.finding_count) {
+    actions += '<button type="button" class="ghost-btn screening-review" data-doc-id="' + r.document_id + '">Review findings →</button>';
+  }
+  if (r.action === 'ask_model') {
+    actions += '<button type="button" class="secondary-btn screening-recheck" data-action="ask_model" data-doc-id="' + r.document_id + '"' + (busy ? ' disabled' : '') + '>Ask the model</button>';
+  } else if (r.action === 'include') {
+    actions += '<button type="button" class="secondary-btn screening-recheck" data-action="include" data-doc-id="' + r.document_id + '"' + (busy ? ' disabled' : '') + '>Include anyway</button>';
+  }
+
+  return '<div class="screening-row">' +
+    '<div class="screening-row-head">' +
+      '<div class="screening-row-main">' +
+        '<p class="screening-title">' + esc(r.title) + '</p>' +
+        (meta ? '<p class="screening-meta">' + meta + '</p>' : '') +
+        '<p class="screening-reason">' + esc(reason) + '</p>' +
+        ((touched || findings) ? '<div class="screening-chips">' + touched + findings + '</div>' : '') +
+      '</div>' +
+      '<div class="screening-row-side"><span class="status-pill" style="background:' + o.colors.bg + ';color:' + o.colors.fg + ';">' + esc(o.label) + '</span>' + tags + '</div>' +
+    '</div>' +
+    '<div class="screening-actions">' + actions +
+      '<button type="button" class="ghost-btn screening-toggle" data-doc-id="' + r.document_id + '" aria-expanded="' + expanded + '">' +
+        (expanded ? 'Hide details' : 'Show details') + '</button>' +
+    '</div>' +
+    (expanded ? renderScreeningDetail(r, indicatorName, s) : '') +
+  '</div>';
+}
+
+function renderScreeningTab() {
+  if (state.screeningError && !state.screening) {
+    return '<div class="error-banner">' + esc(state.screeningError) + '</div>';
+  }
+  var s = state.screening;
+  if (!s) return '<p style="color:var(--ink-muted);">Loading…</p>';
+
+  var f = s.funnel;
+  var indicatorName = {};
+  s.indicators.forEach(function (i) { indicatorName[i.slug] = i.name; });
+
+  // A filter whose reports all got re-checked away shouldn't leave an empty list behind.
+  var filter = (state.screeningFilter !== 'all' && !f[state.screeningFilter]) ? 'all' : state.screeningFilter;
+
+  var chips = [{ value: 'all', label: 'All reports', count: f.total }].concat(
+    SCREENING_ORDER.filter(function (o) { return f[o] > 0; }).map(function (o) {
+      return { value: o, label: SCREENING_OUTCOMES[o].chip, count: f[o] };
+    })
+  ).map(function (c) {
+    return '<button type="button" class="chip screening-chip' + (filter === c.value ? ' active' : '') + '" data-value="' + c.value + '">' +
+      esc(c.label) + ' <span class="chip-count">' + c.count + '</span></button>';
+  }).join('');
+
+  var reports = s.reports.filter(function (r) { return filter === 'all' || r.outcome === filter; });
+
+  var searchLine = s.searches.runs > 0
+    ? ' Your searches returned ' + s.searches.fetched + ' results in total' +
+      (s.searches.discarded_too_short ? '; ' + s.searches.discarded_too_short + ' had too little text to use and were dropped before they could be stored' : '') + '.'
+    : '';
+
+  var indicatorsBlock =
+    '<button type="button" id="btn-screening-indicators" class="ghost-btn" style="padding:0;" aria-expanded="' + state.screeningIndicatorsOpen + '">' +
+      'The model judged against ' + s.indicators.length + (s.indicators.length === 1 ? ' indicator' : ' indicators') + ' ' + icon(state.screeningIndicatorsOpen ? 'chevron-up' : 'chevron-down') + '</button>' +
+    (state.screeningIndicatorsOpen
+      ? '<dl class="screening-indicators">' + s.indicators.map(function (i) {
+          return '<dt>' + esc(i.name) + '</dt><dd>' + esc(i.description) + '</dd>';
+        }).join('') + '</dl>'
+      : '');
+
+  var note = SCREENING_EXPLAINERS[filter];
+  if (filter === 'skipped' && !s.keyword_prefilter) {
+    note += ' The pre-filter is now off, so new searches send every report to the model; these were skipped in earlier runs.';
+  }
+
+  var bulkIds = filter === 'skipped' || filter === 'unjudged'
+    ? reports.filter(function (r) { return r.action === 'ask_model'; }).map(function (r) { return r.document_id; }) : [];
+  var busy = state.screeningBusy || state.jobActive;
+  var bulk = bulkIds.length
+    ? '<button type="button" id="btn-screening-bulk" class="primary-btn" data-ids="' + esc(JSON.stringify(bulkIds)) + '"' + (busy ? ' disabled' : '') + '>' +
+        'Ask the model about all ' + bulkIds.length + (bulkIds.length === 1 ? ' report' : ' reports') + '</button>'
+    : '';
+
+  var progress = state.screeningBusy
+    ? '<div class="screening-progress" role="status">' + esc(state.jobMessage || 'Working…') + '</div>' : '';
+
+  return '<div class="screening">' +
+    '<p class="screening-summary"><strong>' + f.total + (f.total === 1 ? ' report' : ' reports') + ' retrieved.</strong>' + esc(searchLine) + '</p>' +
+    '<div style="margin-bottom:14px;">' + indicatorsBlock + '</div>' +
+    '<div class="screening-chip-row">' + chips + '</div>' +
+    '<p class="screening-note">' + esc(note) + '</p>' +
+    (bulk ? '<div style="margin-bottom:16px;">' + bulk + '</div>' : '') +
+    progress +
+    '<div class="screening-list">' + (reports.map(function (r) { return renderScreeningRow(r, indicatorName, s); }).join('') ||
+      '<p style="padding:18px;color:var(--ink-faint);font-size:13px;">No reports.</p>') + '</div>' +
+  '</div>';
+}
+
 /* ---------- chat (ad-hoc Q&A over this entity's retrieved reports) ---------- */
 
 // Matches the model's [filename] citations (see build_chat_system_prompt) -- any
@@ -677,18 +1010,149 @@ function renderCitationBracket(raw, citations) {
   }).join(', ');
 }
 
-function renderChatMessageHtml(content, citations) {
-  var html = '';
-  var lastIndex = 0;
-  var match;
-  CHAT_CITATION_RE.lastIndex = 0;
-  while ((match = CHAT_CITATION_RE.exec(content))) {
-    html += esc(content.slice(lastIndex, match.index));
-    html += renderCitationBracket(match[1], citations);
-    lastIndex = CHAT_CITATION_RE.lastIndex;
+/* --- Markdown subset for assistant replies ---------------------------------------------
+   Models answer in Markdown whether asked to or not, so a reply is rendered as one: paragraphs,
+   **bold**, *italic*, `code`, headings, bullet/numbered lists (nested), rules, fenced code and
+   pipe tables. Deliberately a small hand-written subset, not a library -- Triage runs on analysts'
+   own machines, sometimes behind restrictive networks, so no CDN dependency -- and NOT a general
+   Markdown-to-HTML converter: replies are built from untrusted press text, so every piece of
+   model output goes through esc() and nothing (links, raw HTML, images) is ever passed through.
+
+   Citations ([file.txt] -> a clickable button) and `code` spans are swapped for placeholder
+   tokens first, so their brackets/backticks can't be mangled by the Markdown rules and a
+   **bold** span can wrap a citation. The tokens are private-use characters, stripped from the
+   input up front so a report can't forge one. */
+
+var CHAT_TOKEN_OPEN = '';
+var CHAT_TOKEN_CLOSE = '';
+var CHAT_TOKEN_RE = /(\d+)/g;
+var CHAT_BULLET_RE = /^(\s*)[*+\-•]\s+(.*)$/;
+var CHAT_ORDERED_RE = /^(\s*)\d+[.)]\s+(.*)$/;
+var CHAT_HR_RE = /^\s*([-*_])(\s*\1){2,}\s*$/;
+var CHAT_HEADING_RE = /^\s*#{1,6}\s+(.*?)\s*#*\s*$/;
+var CHAT_TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+
+function chatRestoreTokens(html, tokens, useRaw) {
+  // Two passes: a token's own html can contain another placeholder (a citation inside a
+  // code span); anything still unresolved after that is dropped rather than shown.
+  for (var pass = 0; pass < 2; pass++) {
+    html = html.replace(CHAT_TOKEN_RE, function (m, i) {
+      var t = tokens[+i];
+      return t === undefined ? '' : (useRaw ? t.raw : t.html);
+    });
   }
-  html += esc(content.slice(lastIndex));
-  return html;
+  return html.replace(/[]/g, '');
+}
+
+function chatRenderInline(text, tokens) {
+  var html = esc(text);
+  html = html.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
+  html = html.replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?!\*)/g, '$1<em>$2</em>');
+  return chatRestoreTokens(html, tokens, false);
+}
+
+function chatTableCells(row) {
+  return row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|');
+}
+
+function chatRenderBlocks(text, tokens) {
+  var lines = text.split('\n');
+  var out = [], para = [], stack = [], fence = null;
+  var inline = function (t) { return chatRenderInline(t, tokens); };
+
+  function flushPara() {
+    if (para.length) { out.push('<p>' + para.map(inline).join('<br>') + '</p>'); para = []; }
+  }
+  function closeLists() {
+    while (stack.length) out.push('</li></' + stack.pop().type + '>');
+  }
+  // Nesting follows indentation: a deeper marker opens a list inside the current item, a
+  // shallower one closes lists back out, and a marker of the other kind at the same depth
+  // starts a fresh list.
+  function listItem(type, indent, content) {
+    while (stack.length && indent < stack[stack.length - 1].indent) out.push('</li></' + stack.pop().type + '>');
+    var top = stack[stack.length - 1];
+    if (top && indent === top.indent && top.type === type) {
+      out.push('</li><li>' + inline(content));
+    } else if (top && indent === top.indent) {
+      out.push('</li></' + stack.pop().type + '>');
+      stack.push({ type: type, indent: indent });
+      out.push('<' + type + '><li>' + inline(content));
+    } else {
+      stack.push({ type: type, indent: indent });
+      out.push('<' + type + '><li>' + inline(content));
+    }
+  }
+  function codeBlock(codeLines) {
+    out.push('<pre><code>' + esc(chatRestoreTokens(codeLines.join('\n'), tokens, true)) + '</code></pre>');
+  }
+
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].replace(/\t/g, '    ');
+    var m;
+
+    if (/^\s*```/.test(line)) {
+      if (fence) { codeBlock(fence); fence = null; }
+      else { flushPara(); closeLists(); fence = []; }
+      continue;
+    }
+    if (fence) { fence.push(line); continue; }
+
+    // A blank line ends a paragraph but not a list -- models often put blank lines
+    // between bullets, and a list resumed after one is still the same list.
+    if (!line.trim()) { flushPara(); continue; }
+
+    if (CHAT_HR_RE.test(line)) { flushPara(); closeLists(); out.push('<hr>'); continue; }
+
+    if ((m = CHAT_HEADING_RE.exec(line))) {
+      flushPara(); closeLists();
+      out.push('<p class="chat-heading">' + inline(m[1]) + '</p>');
+      continue;
+    }
+
+    if (/^\s*\|/.test(line) && i + 1 < lines.length && CHAT_TABLE_SEP_RE.test(lines[i + 1])) {
+      flushPara(); closeLists();
+      var head = chatTableCells(line), body = [];
+      i += 2;
+      while (i < lines.length && /^\s*\|/.test(lines[i])) { body.push(chatTableCells(lines[i])); i++; }
+      i--;
+      out.push('<div class="chat-table-wrap"><table class="chat-table"><thead><tr>' +
+        head.map(function (c) { return '<th>' + inline(c.trim()) + '</th>'; }).join('') +
+        '</tr></thead><tbody>' + body.map(function (r) {
+          return '<tr>' + r.map(function (c) { return '<td>' + inline(c.trim()) + '</td>'; }).join('') + '</tr>';
+        }).join('') + '</tbody></table></div>');
+      continue;
+    }
+
+    if ((m = CHAT_BULLET_RE.exec(line))) { flushPara(); listItem('ul', m[1].length, m[2]); continue; }
+    if ((m = CHAT_ORDERED_RE.exec(line))) { flushPara(); listItem('ol', m[1].length, m[2]); continue; }
+
+    // An indented line right after a list item continues that item; anything else ends the list.
+    if (stack.length && /^\s+/.test(line)) { out.push('<br>' + inline(line.trim())); continue; }
+    closeLists();
+    para.push(line.trim());
+  }
+
+  if (fence) codeBlock(fence);  // an unclosed fence still shows what it had
+  flushPara();
+  closeLists();
+  return out.join('');
+}
+
+function renderChatMessageHtml(content, citations) {
+  var tokens = [];
+  var text = String(content).replace(/[]/g, '').replace(/\r\n?/g, '\n');
+  var stash = function (html, raw) {
+    tokens.push({ html: html, raw: raw });
+    return CHAT_TOKEN_OPEN + (tokens.length - 1) + CHAT_TOKEN_CLOSE;
+  };
+  text = text.replace(CHAT_CITATION_RE, function (whole, raw) {
+    return stash(renderCitationBracket(raw, citations), whole);
+  });
+  text = text.replace(/`([^`\n]+)`/g, function (whole, code) {
+    return stash('<code>' + esc(code) + '</code>', whole);
+  });
+  return chatRenderBlocks(text, tokens);
 }
 
 function renderChatTab() {
@@ -753,10 +1217,6 @@ function renderDocumentView() {
 
 /* ---------- report view ---------- */
 
-function filteredFindingIds() {
-  return state.findings.map(function (f) { return f.id; });
-}
-
 function findingById(id) {
   for (var i = 0; i < state.findings.length; i++) if (state.findings[i].id === id) return state.findings[i];
   // A sibling clicked from the report reader's "other findings" list may not be on
@@ -774,10 +1234,15 @@ function renderReportView() {
   }
   if (!f || !doc) return '<div class="page"><p>Loading…</p></div>';
 
-  var ids = filteredFindingIds();
-  var pos = ids.indexOf(f.id);
-  var hasPrev = pos > 0;
-  var hasNext = pos !== -1 && pos < ids.length - 1;
+  var qc = queueContext(f);
+  var hasPrev = qc.hasPrev;
+  var hasNext = qc.hasNext;
+  // Where you are: which report of the queue, and which finding of that report. The
+  // report part is dropped when the queue is a single report (nothing to count).
+  var whereParts = [];
+  if (qc.reportCount > 1) whereParts.push('Report ' + qc.reportIndex + ' of ' + qc.reportCount);
+  whereParts.push(qc.inQueue ? 'Finding ' + qc.position + ' of ' + qc.inReport : 'Not in this queue');
+  var whereText = whereParts.join(' · ');
 
   var paragraphs = doc.body.split(/\n+/).filter(function (p) { return p.trim(); }).map(function (p) {
     var i = p.indexOf(f.evidence_quote);
@@ -793,7 +1258,9 @@ function renderReportView() {
   var rc = REVIEW_COLORS[f.review_status] || REVIEW_COLORS.unreviewed;
   var confirmActive = f.review_status === 'confirmed';
   var dismissActive = f.review_status === 'dismissed';
-  var nextLabel = hasNext ? 'next' : 'finish';
+  // Says out loud when this decision ends the current report, so moving on to a new
+  // one is never a surprise.
+  var nextLabel = !hasNext ? 'finish' : (qc.nextIsNewReport ? 'next report' : 'next');
 
   var siblingsBlock = state.reportSiblings.length > 1 ? (
     '<div style="padding-top:16px;margin-top:16px;border-top:1px solid var(--border-soft);">' +
@@ -815,7 +1282,7 @@ function renderReportView() {
         '<button id="btn-back-results" class="ghost-btn" style="padding:0;">' + icon('back') + ' Back to results</button>' +
         '<div class="pager">' +
           '<button id="btn-prev" class="icon-btn" aria-label="Previous finding" style="opacity:' + (hasPrev ? '1' : '0.4') + ';cursor:' + (hasPrev ? 'pointer' : 'default') + ';">' + icon('back') + '</button>' +
-          '<span style="font-size:13px;color:var(--ink-muted);padding:0 4px;">Finding ' + (pos + 1) + ' of ' + ids.length + '</span>' +
+          '<span style="font-size:13px;color:var(--ink-muted);padding:0 4px;">' + esc(whereText) + '</span>' +
           '<button id="btn-next" class="icon-btn" aria-label="Next finding" style="cursor:pointer;">' + icon('forward') + '</button>' +
         '</div>' +
       '</div>' +
@@ -903,11 +1370,18 @@ function pollJob(jobId, onDone) {
       state.jobProgress = job.progress || null;
       if (job.status === 'done') {
         clearInterval(handle);
+        state.runNotice = (job.failures && job.failures.length)
+          ? { slug: state.projectSlug, message: job.message, failures: job.failures }
+          : null;
         onDone();
       } else if (job.status === 'error') {
         clearInterval(handle);
         state.jobActive = false;
         state.jobProgress = null;
+        // Every kind of job funnels through here, so clear each flag that would
+        // otherwise leave its own button disabled forever after a failed run.
+        state.uploadBusy = false;
+        state.screeningBusy = false;
         var message = job.error || 'The search failed.';
         // submitError only ever renders on the search screen -- but the analyst may
         // have already followed the progressive-results banner into the results view
@@ -932,19 +1406,119 @@ function loadOverview() {
   });
 }
 
-function loadFindings() {
+// The Findings tab's active filters and sort, as query params -- shared by the table
+// fetch and the reader's queue fetch, so a review session walks exactly what the
+// table shows.
+function findingFilterParams() {
   var params = new URLSearchParams();
   if (state.statusFilter !== 'all') params.set('verification', state.statusFilter);
   if (state.indicatorFilter !== 'all') params.set('indicator', state.indicatorFilter);
   if (state.reviewFilter !== 'all') params.set('review', state.reviewFilter);
   params.set('sort', state.findingsSort);
+  return params;
+}
+
+function loadFindings() {
+  var params = findingFilterParams();
   params.set('page', state.findingsPage);
   params.set('page_size', state.findingsPageSize);
   return apiGet('/api/projects/' + state.projectSlug + '/findings?' + params.toString()).then(function (res) {
     state.findings = res.findings;
+    state.findingsReports = res.reports || {};
     state.findingsTotal = res.total;
     state.selectedFindingIds = [];
   });
+}
+
+/* ---------- review queue ---------- */
+
+function fetchQueue(params) {
+  var slug = state.projectSlug;
+  return apiGet('/api/projects/' + slug + '/findings/queue?' + new URLSearchParams(params).toString())
+    .then(function (res) { return res.queue; });
+}
+
+// Where the active finding sits in state.queue, and what "next"/"previous" mean from
+// there. A finding opened from the reader's "other findings in this report" list may
+// not be in the queue at all (already reviewed, or filtered out). Peeking at one
+// shouldn't move you: "next"/"previous" stay relative to the last finding you were
+// actually working through (state.queueCursor), so a glance at a decided sibling
+// doesn't skip the rest of the report. If the cursor is in another report, it falls
+// back to that report's own slot in the queue.
+function queueContext(f) {
+  var q = state.queue;
+  var idx = -1, first = -1, last = -1, inReport = 0, position = 0, docs = [], seen = {};
+  q.forEach(function (e, i) {
+    if (!seen[e.document_id]) { seen[e.document_id] = true; docs.push(e.document_id); }
+    if (e.document_id === f.document_id) {
+      if (first === -1) first = i;
+      last = i;
+      inReport += 1;
+      if (e.id === f.id) { idx = i; position = inReport; }
+    }
+  });
+  var inQueue = idx !== -1;
+  var cur = state.queueCursor;
+  var cursorHere = !inQueue && cur >= 0 && q[cur] && q[cur].document_id === f.document_id;
+  var anchor = inQueue ? idx : (cursorHere ? cur : null);
+  var prevIndex = anchor !== null ? anchor - 1 : first - 1;
+  var nextIndex = anchor !== null ? anchor + 1 : last + 1;
+  var reportKnown = first !== -1;
+  return {
+    inQueue: inQueue,
+    prevIndex: prevIndex,
+    nextIndex: nextIndex,
+    hasPrev: reportKnown && prevIndex >= 0,
+    hasNext: reportKnown && nextIndex < q.length,
+    nextIsNewReport: reportKnown && nextIndex < q.length && q[nextIndex].document_id !== f.document_id,
+    reportIndex: docs.indexOf(f.document_id) + 1,
+    reportCount: docs.length,
+    position: position,
+    inReport: inReport
+  };
+}
+
+// Starts a review over a queue, opening at startId (default: its first finding).
+function beginReview(queue, startId) {
+  if (!queue.length) return;
+  var start = queue.filter(function (e) { return e.id === startId; })[0] || queue[0];
+  state.queue = queue;
+  state.queueCursor = -1;
+  openFinding(start.id, start.document_id);
+}
+
+// Overview "Start reviewing": everything still undecided, reports in review order. With
+// nothing left it reopens every finding instead, so the button never dead-ends.
+function startReviewSession() {
+  fetchQueue({ review: 'unreviewed', sort: 'by_report' }).then(function (queue) {
+    return queue.length ? queue : fetchQueue({ sort: 'by_report' });
+  }).then(function (queue) { beginReview(queue); })
+    .catch(function (err) { state.toast = err.message; render(); });
+}
+
+// A report row (Overview) or its "Review this report" button (table): just that report,
+// every finding regardless of status, starting at the first one still undecided.
+function openReport(documentId) {
+  var slug = state.projectSlug;
+  apiGet('/api/projects/' + slug + '/findings?document_id=' + documentId + '&sort=by_report&page_size=500').then(function (res) {
+    if (state.projectSlug !== slug || !res.findings.length) return;
+    var undecided = res.findings.filter(function (f) { return f.review_status === 'unreviewed'; })[0];
+    beginReview(
+      res.findings.map(function (f) { return { id: f.id, document_id: f.document_id }; }),
+      (undecided || res.findings[0]).id
+    );
+  }).catch(function (err) { state.toast = err.message; render(); });
+}
+
+// A row in the Findings table: the queue is the whole filtered set in the table's order
+// -- not just the 50-row page on screen -- so Next keeps going past the page boundary.
+function openFromTable(id) {
+  var f = findingById(id);
+  fetchQueue(findingFilterParams()).then(function (queue) {
+    state.queue = queue;
+    state.queueCursor = -1;
+    openFinding(id, f && f.document_id);
+  }).catch(function (err) { state.toast = err.message; render(); });
 }
 
 function loadAutoTriagePreview() {
@@ -1003,7 +1577,9 @@ function clearChat() {
   }).catch(function (err) { state.toast = err.message; render(); });
 }
 
-function openDocumentFromChat(documentId) {
+// Opens a report's full text (from a chat citation or the Screening tab); Back returns to
+// whichever results tab you came from.
+function openDocument(documentId) {
   var slug = state.projectSlug;
   state.activeDocument = null;
   state.reportError = null;
@@ -1029,14 +1605,22 @@ function loadReportSiblings(documentId) {
   });
 }
 
-function openFinding(id) {
+// documentId is for a finding not yet loaded anywhere (a queue entry beyond the table's
+// current page, or in a report not opened yet): the report's findings arrive with its
+// sibling list, and findingById() finds it there.
+function openFinding(id, documentId) {
   var f = findingById(id);
-  if (!f) return;
+  var docId = f ? f.document_id : documentId;
+  if (docId === undefined || docId === null) return;
   var slug = state.projectSlug;
-  // Jumping to another finding from the same already-open report (via the "other
-  // findings in this report" list) needs neither the document body nor the sibling
-  // list refetched -- both are already correct for this document.
-  var sameDocument = state.activeDocument && state.activeDocument.id === f.document_id;
+  // Moving to another finding in the report that's already open -- Next inside a
+  // report, or the "other findings in this report" list -- needs neither the document
+  // body nor the sibling list refetched, and shouldn't throw away the analyst's place
+  // in the article: it scrolls to the new quote instead. A different report starts at
+  // the top, where you begin reading.
+  var sameDocument = !!state.activeDocument && state.activeDocument.id === docId;
+  var queueIndex = state.queue.findIndex(function (e) { return e.id === id; });
+  if (queueIndex !== -1) state.queueCursor = queueIndex;
   state.activeFindingId = id;
   state.reportError = null;
   state.view = 'report';
@@ -1045,10 +1629,16 @@ function openFinding(id) {
     state.reportSiblings = [];
   }
   render();
+  if (sameDocument) {
+    // Only when the quote actually got highlighted (a fuzzy/not-found match has no
+    // <mark>); otherwise stay put rather than jumping somewhere arbitrary.
+    var mark = document.getElementById('active-quote');
+    if (mark) mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
   scrollToTop();
-  if (sameDocument) return;
 
-  apiGet('/api/projects/' + slug + '/documents/' + f.document_id).then(function (doc) {
+  apiGet('/api/projects/' + slug + '/documents/' + docId).then(function (doc) {
     if (state.projectSlug !== slug) return;
     state.activeDocument = doc;
     render();
@@ -1057,29 +1647,40 @@ function openFinding(id) {
     state.reportError = err.message || 'Could not load this report.';
     render();
   });
-  loadReportSiblings(f.document_id).then(render).catch(function () {
+  loadReportSiblings(docId).then(render).catch(function () {
     /* the sibling list is a nice-to-have -- a failed fetch just leaves it empty */
   });
 }
 
 function backToResults() {
   state.view = 'results';
-  scrollToTop();
-  // The findings tab may have been left showing an unpaginated/stale list (e.g. a
-  // source-row jump loads every finding to locate one by filename) -- always refetch
-  // the properly paginated/filtered/sorted page on the way back in.
-  if (state.resultsTab === 'findings') { refreshFindings().then(render); } else { render(); }
+  // The Screening list is long and you'll often bounce out to read one report -- put
+  // the page back where it was rather than at the top.
+  var restoreY = state.resultsTab === 'screening' ? state.screeningScrollY : null;
+  if (restoreY === null) scrollToTop();
+  // Decisions made in the reader change every count on the way back: the Overview's
+  // per-report progress and the Findings table (whose by-report order moves finished
+  // reports down). Refetch both rather than showing what they looked like before the
+  // review started; a failed refresh still renders what we have.
+  render();
+  if (restoreY !== null) { try { window.scrollTo(0, restoreY); } catch (e) { /* no-op */ } }
+  var refreshes = [loadOverview()];
+  if (state.resultsTab === 'findings') refreshes.push(refreshFindings());
+  if (state.resultsTab === 'screening') refreshes.push(loadScreening());
+  Promise.all(refreshes).then(render).catch(render);
 }
 
 function goToOffset(delta) {
-  var ids = filteredFindingIds();
-  var pos = ids.indexOf(state.activeFindingId);
-  var next = pos + delta;
-  if (next < 0 || next >= ids.length) {
+  var f = findingById(state.activeFindingId);
+  if (!f) { backToResults(); return; }
+  var qc = queueContext(f);
+  var target = delta > 0 ? qc.nextIndex : qc.prevIndex;
+  var valid = delta > 0 ? qc.hasNext : qc.hasPrev;
+  if (!valid) {
     backToResults();
     return;
   }
-  openFinding(ids[next]);
+  openFinding(state.queue[target].id, state.queue[target].document_id);
 }
 
 // A finding can exist as two separate objects at once -- one in state.findings (the
@@ -1145,10 +1746,10 @@ function bindEvents() {
       btn.onclick = function () { state.aliases.splice(+btn.dataset.index, 1); render(); };
     });
     qa('.indicator-name').forEach(function (el) {
-      el.oninput = function () { state.indicators[+el.dataset.index].name = el.value; };
+      el.oninput = function () { state.indicators[+el.dataset.index].name = el.value; syncSearchValidity(); };
     });
     qa('.indicator-desc').forEach(function (el) {
-      el.oninput = function () { state.indicators[+el.dataset.index].description = el.value; };
+      el.oninput = function () { state.indicators[+el.dataset.index].description = el.value; syncSearchValidity(); };
     });
     qa('.remove-indicator').forEach(function (btn) {
       btn.onclick = function () { state.indicators.splice(+btn.dataset.index, 1); render(); };
@@ -1183,6 +1784,8 @@ function bindEvents() {
           state.findingsPage = 1; refreshFindings().then(render);
         } else if (btn.dataset.tab === 'chat' && !state.chatLoaded) {
           loadChatMessages().then(render);
+        } else if (btn.dataset.tab === 'screening') {
+          openScreeningTab();
         } else {
           render();
         }
@@ -1193,6 +1796,8 @@ function bindEvents() {
     // everything below it) isn't in the DOM yet.
     var exportBtn = q('#btn-export');
     if (exportBtn) exportBtn.onclick = doExport;
+    var dismissNoticeBtn = q('#btn-dismiss-run-notice');
+    if (dismissNoticeBtn) dismissNoticeBtn.onclick = function () { state.runNotice = null; render(); };
     var criteriaBtn = q('#btn-search-criteria');
     if (criteriaBtn) criteriaBtn.onclick = function () { state.searchCriteriaOpen = true; render(); };
     var closeCriteriaBtn = q('#btn-close-criteria');
@@ -1211,25 +1816,14 @@ function bindEvents() {
         };
       });
       qa('.open-source').forEach(function (row) {
-        row.onclick = function () {
-          // Deliberately unpaginated: this looks up one finding by filename across
-          // the whole project, not a page of results.
-          apiGet('/api/projects/' + state.projectSlug + '/findings?page_size=1000000').then(function (res) {
-            var match = res.findings.find(function (f) { return f.filename === row.dataset.filename; });
-            state.findings = res.findings;
-            state.findingsTotal = res.total;
-            if (match) openFinding(match.id);
-          });
-        };
+        var open = function () { openReport(+row.dataset.docId); };
+        row.onclick = open;
+        row.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
       });
       var startBtn = q('#btn-start-reviewing');
-      if (startBtn) startBtn.onclick = function () {
-        state.statusFilter = 'all'; state.indicatorFilter = 'all'; state.reviewFilter = 'all'; state.findingsPage = 1;
-        loadFindings().then(function () {
-          var unreviewed = state.findings.find(function (f) { return f.review_status === 'unreviewed'; });
-          openFinding(unreviewed ? unreviewed.id : (state.findings[0] && state.findings[0].id));
-        });
-      };
+      if (startBtn) startBtn.onclick = startReviewSession;
+      var openScreeningBtn = q('#btn-open-screening');
+      if (openScreeningBtn) openScreeningBtn.onclick = openScreeningTab;
     }
 
     if (state.resultsTab === 'findings') {
@@ -1237,7 +1831,10 @@ function bindEvents() {
       qa('.indicator-chip').forEach(function (btn) { btn.onclick = function () { state.indicatorFilter = btn.dataset.value; state.findingsPage = 1; refreshFindings().then(render); }; });
       qa('.review-chip').forEach(function (btn) { btn.onclick = function () { state.reviewFilter = btn.dataset.value; state.findingsPage = 1; refreshFindings().then(render); }; });
       qa('.sort-chip').forEach(function (btn) { btn.onclick = function () { state.findingsSort = btn.dataset.value; state.findingsPage = 1; loadFindings().then(render); }; });
-      qa('.finding-row').forEach(function (tr) { tr.onclick = function () { openFinding(+tr.dataset.id); }; });
+      qa('.finding-row').forEach(function (tr) { tr.onclick = function () { openFromTable(+tr.dataset.id); }; });
+      qa('.review-report-btn').forEach(function (btn) {
+        btn.onclick = function (e) { e.stopPropagation(); openReport(+btn.dataset.docId); };
+      });
 
       qa('.row-select').forEach(function (cb) {
         cb.onclick = function (e) { e.stopPropagation(); };
@@ -1282,6 +1879,38 @@ function bindEvents() {
       if (uploadInput) uploadInput.onchange = function (e) { uploadFiles(e.target.files); };
     }
 
+    if (state.resultsTab === 'screening') {
+      qa('.screening-chip').forEach(function (btn) {
+        btn.onclick = function () { state.screeningFilter = btn.dataset.value; render(); };
+      });
+      qa('.screening-toggle').forEach(function (btn) {
+        btn.onclick = function () {
+          var id = btn.dataset.docId;
+          state.screeningExpanded[id] = !state.screeningExpanded[id];
+          render();
+        };
+      });
+      qa('.screening-read').forEach(function (btn) {
+        btn.onclick = function () {
+          state.screeningScrollY = window.scrollY;
+          openDocument(+btn.dataset.docId);
+        };
+      });
+      qa('.screening-review').forEach(function (btn) {
+        btn.onclick = function () { state.screeningScrollY = window.scrollY; openReport(+btn.dataset.docId); };
+      });
+      qa('.screening-recheck').forEach(function (btn) {
+        btn.onclick = function () { runRecheck(btn.dataset.action, [+btn.dataset.docId]); };
+      });
+      var bulkBtn = q('#btn-screening-bulk');
+      if (bulkBtn) bulkBtn.onclick = function () { runRecheck('ask_model', JSON.parse(bulkBtn.dataset.ids)); };
+      var indicatorsBtn = q('#btn-screening-indicators');
+      if (indicatorsBtn) indicatorsBtn.onclick = function () {
+        state.screeningIndicatorsOpen = !state.screeningIndicatorsOpen;
+        render();
+      };
+    }
+
     if (state.resultsTab === 'chat') {
       var chatInput = q('#chat-input');
       if (chatInput) {
@@ -1295,7 +1924,7 @@ function bindEvents() {
       var newChatBtn = q('#btn-chat-new');
       if (newChatBtn) newChatBtn.onclick = clearChat;
       qa('.chat-citation').forEach(function (btn) {
-        btn.onclick = function () { openDocumentFromChat(+btn.dataset.docId); };
+        btn.onclick = function () { openDocument(+btn.dataset.docId); };
       });
 
       var messagesEl = q('#chat-messages');

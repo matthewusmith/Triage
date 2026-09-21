@@ -54,7 +54,9 @@ with a synthesized summary sentence, a list of the source reports returned) and 
 Findings screen (filterable by verification status, indicator, and the analyst's own
 review status), opening a Report view per finding that highlights the exact quote in
 the original article and lets the analyst mark it confirmed/dismissed with a note
-before moving to the next finding. An analyst can also upload their own report files
+before moving to the next finding. A Screening screen lists every retrieved report -- including
+the ones the model excluded -- with its reasoning, and lets the analyst send a wrongly excluded
+report back through the pipeline. An analyst can also upload their own report files
 (.pdf/.txt/.md) alongside a Tavily search. A session ends with exporting the
 reviewed results as CSVs (one row per finding, plus two relevance-summary files) for
 further analysis outside the tool. The same workflow exists as a CLI
@@ -67,19 +69,32 @@ further analysis outside the tool. The same workflow exists as a CLI
   indicator summaries).
 - One project directory per tracked group, auto-created by the web app from the
   group name; the analyst never manages "projects" directly.
-- The full pipeline is sequential per document (no concurrency) -- reruns skip
-  already-processed documents unless forced, so an interrupted run can just be
-  restarted.
+- Each pipeline pass (relevance, extraction, verification) runs its per-document LLM
+  calls concurrently (`model.max_concurrency` in `project.yaml`, default 8), with
+  jittered rate-limit backoff -- reruns skip already-processed documents unless
+  forced, so an interrupted run can just be restarted. A document whose call fails
+  after retries is left unprocessed (not dropped) and is reported on the run, so
+  running the search again retries it.
 - Background pipeline runs execute on an in-memory job registry (daemon threads),
   polled by the frontend -- appropriate for one local analyst at a time, not a
-  durable multi-user queue.
+  durable multi-user queue. Only one run per project at a time: a second search or
+  upload for a project that's already running is refused (HTTP 409).
 - Requires `ANTHROPIC_API_KEY` and `TAVILY_API_KEY` per local install; no built-in
   auth, accounts, or multi-tenant data separation, by design (see Users).
 - Indicator names must be identifier-safe (letters/digits/underscore) at the config
   layer; the web UI's human-readable labels are slugified/prettified at the
   boundary.
-- No built-in accuracy scoring against a hand-labeled sample yet -- a known,
-  intentional gap for now.
+- Relevance screening asks the model about every retrieved report by default. An optional
+  keyword pre-filter (off by default) skips reports that lack the entity's name/aliases
+  verbatim; it saves calls but misses variant spellings, and whatever it skips stays visible
+  and recoverable on the Screening screen. Editing indicators does not re-judge reports that
+  already have a verdict (they're flagged as judged against an earlier indicator list).
+- `triage score` measures how often the analyst's own confirm/dismiss decisions
+  agree with the pipeline's verdicts (precision of surfaced findings, with confidence
+  intervals; auto-confirmed findings are excluded as circular). It cannot measure
+  recall or relevance-triage accuracy, since analysts only ever see what was
+  surfaced -- that needs a hand-labeled sample of documents, which doesn't exist yet
+  and is a known, intentional gap for now.
 
 ## Evidence on Hand
 

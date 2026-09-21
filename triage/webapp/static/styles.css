@@ -140,6 +140,18 @@ textarea { font-size: 14px; line-height: 1.5; resize: vertical; }
 .source-row .outlet { margin: 0 0 3px; font-size: 14px; font-weight: 600; }
 .source-row .title { margin: 0; font-size: 13px; color: var(--ink-muted); }
 .source-row .meta { text-align: right; white-space: nowrap; font-size: 12px; color: var(--ink-faint); }
+.source-row.done .outlet, .source-row.done .title { color: var(--ink-faint); }
+.source-row .source-flagged { margin: 3px 0 0; font-weight: 600; color: var(--overstated-fg); }
+
+/* One header row per report in the Findings table when sorted "By report". Not a
+   click target itself -- the button inside it opens the report. */
+table.findings tbody tr.report-group-row { cursor: default; background: var(--surface-alt); border-bottom: 1px solid var(--border); }
+table.findings tbody tr.report-group-row td { padding: 12px 20px; }
+.report-group { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.report-group-title { margin: 0 0 2px; font-size: 14px; font-weight: 600; }
+.report-group-meta { margin: 0; font-size: 12px; color: var(--ink-muted); }
+.report-group-actions { display: flex; align-items: center; gap: 14px; white-space: nowrap; }
+.report-group-progress { font-size: 12px; color: var(--ink-muted); }
 
 table.findings { width: 100%; border-collapse: collapse; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); }
 table.findings thead th { text-align: left; background: var(--surface-alt); border-bottom: 1px solid var(--border); padding: 12px 20px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--ink-muted); }
@@ -189,6 +201,7 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
   box-shadow: 0 8px 20px rgba(36,31,24,0.25); z-index: 20; max-width: 300px;
 }
 .error-banner { background: var(--dismissed-bg); color: var(--dismissed-fg); border-radius: 6px; padding: 10px 14px; font-size: 14px; margin-bottom: 16px; }
+.warning-banner { background: var(--overstated-bg); color: var(--overstated-fg); border-radius: 6px; padding: 10px 14px; font-size: 14px; line-height: 1.5; margin-bottom: 20px; }
 
 .chat-panel { display: flex; flex-direction: column; height: calc(100vh - 320px); min-height: 360px; }
 .chat-messages {
@@ -200,9 +213,25 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 .chat-row { display: flex; }
 .chat-row-user { justify-content: flex-end; }
 .chat-row-assistant { justify-content: flex-start; }
-.chat-bubble { max-width: 72%; padding: 10px 14px; border-radius: 10px; font-size: 14px; line-height: 1.55; white-space: pre-wrap; }
-.chat-bubble-user { background: var(--accent); color: #fff; }
+.chat-bubble { max-width: 72%; padding: 10px 14px; border-radius: 10px; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.chat-bubble-user { background: var(--accent); color: #fff; white-space: pre-wrap; }
 .chat-bubble-assistant { background: var(--surface-alt); color: var(--ink); }
+/* Rendered Markdown inside an assistant reply (see chatRenderBlocks). */
+.chat-bubble-assistant > :first-child { margin-top: 0; }
+.chat-bubble-assistant > :last-child { margin-bottom: 0; }
+.chat-bubble-assistant p { margin: 0 0 10px; }
+.chat-bubble-assistant .chat-heading { font-weight: 700; margin: 12px 0 6px; }
+.chat-bubble-assistant ul, .chat-bubble-assistant ol { margin: 0 0 10px; padding-left: 22px; }
+.chat-bubble-assistant li { margin: 0 0 6px; }
+.chat-bubble-assistant li > ul, .chat-bubble-assistant li > ol { margin: 6px 0 0; }
+.chat-bubble-assistant code { font-family: monospace; font-size: 12.5px; background: rgba(36,31,24,0.07); border-radius: 3px; padding: 1px 4px; }
+.chat-bubble-assistant pre { margin: 0 0 10px; padding: 10px 12px; background: rgba(36,31,24,0.07); border-radius: 6px; overflow-x: auto; }
+.chat-bubble-assistant pre code { background: none; padding: 0; }
+.chat-bubble-assistant hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+.chat-table-wrap { overflow-x: auto; margin: 0 0 10px; }
+.chat-table { border-collapse: collapse; font-size: 13px; }
+.chat-table th, .chat-table td { border: 1px solid var(--border); padding: 5px 9px; text-align: left; vertical-align: top; }
+.chat-table th { background: rgba(36,31,24,0.05); font-weight: 600; }
 .chat-bubble-thinking { color: var(--ink-faint); font-style: italic; }
 .chat-citation {
   display: inline; padding: 0; margin: 0 1px; border: none; background: none; cursor: pointer;
@@ -251,4 +280,47 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
   .sidebar.open { transform: translateX(0); }
   .sidebar-scrim { position: fixed; inset: 0; background: rgba(36,31,24,0.35); z-index: 25; }
   .icon-btn.sidebar-toggle-btn { display: inline-flex; }
+}
+
+/* --- Overview: pointer to the Screening tab ------------------------------------------- */
+.section-sub { margin: -6px 0 12px; font-size: 13px; color: var(--ink-muted); }
+.link-btn { background: none; border: none; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
+
+/* --- Screening tab: every retrieved report and what screening decided about it -------- */
+.screening-summary { margin: 0 0 8px; font-size: 14px; color: var(--ink-muted); }
+.screening-chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.chip-count { opacity: 0.7; font-weight: 400; margin-left: 2px; }
+.screening-note { margin: 0 0 16px; max-width: 760px; font-size: 13px; line-height: 1.55; color: var(--ink-muted); }
+.screening-progress { margin: 0 0 16px; padding: 10px 14px; border-radius: 6px; background: var(--surface-alt); font-size: 13px; color: var(--ink-muted); }
+.screening-indicators { margin: 10px 0 0; padding: 12px 16px; border: 1px solid var(--border-soft); border-radius: 6px; background: var(--surface); font-size: 13px; }
+.screening-indicators dt { font-weight: 600; margin-top: 8px; }
+.screening-indicators dt:first-child { margin-top: 0; }
+.screening-indicators dd { margin: 2px 0 0; color: var(--ink-muted); line-height: 1.5; }
+
+.screening-list { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); overflow: hidden; }
+.screening-row { padding: 14px 18px; border-bottom: 1px solid var(--border-soft); }
+.screening-row:last-child { border-bottom: none; }
+.screening-row-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.screening-row-main { min-width: 0; }
+.screening-row-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex-shrink: 0; }
+.screening-title { margin: 0 0 2px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.screening-meta { margin: 0 0 6px; font-size: 12px; color: var(--ink-muted); }
+.screening-reason { margin: 0 0 8px; font-size: 13px; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
+.screening-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
+.screening-findings { font-size: 12px; font-weight: 600; color: var(--supported-fg); }
+.screening-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.screening-actions .ghost-btn { padding: 4px 8px; font-size: 13px; }
+.screening-actions .secondary-btn { padding: 6px 12px; font-size: 13px; }
+.screening-actions .screening-toggle { margin-left: auto; color: var(--ink-muted); }
+.screening-tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--surface-alt); color: var(--ink-muted); border: 1px solid var(--border-soft); }
+.screening-tag-warn { background: var(--overstated-bg); color: var(--overstated-fg); border-color: transparent; }
+.screening-detail { margin-top: 12px; padding: 12px 14px; border-radius: 6px; background: var(--surface-alt); font-size: 13px; }
+.screening-detail-line { margin: 0 0 6px; line-height: 1.5; color: var(--ink-muted); }
+.screening-detail-line:last-child { margin-bottom: 0; }
+.screening-mentions { width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: 13px; }
+.screening-mentions th, .screening-mentions td { text-align: left; vertical-align: top; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--border-soft); }
+.screening-mentions th { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-faint); }
+@media (max-width: 720px) {
+  .screening-row-head { flex-direction: column; }
+  .screening-row-side { flex-direction: row; align-items: center; flex-wrap: wrap; }
 }

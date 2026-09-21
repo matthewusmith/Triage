@@ -15,3 +15,6 @@ __pycache__/
 # --projects-dir); same rationale as scratch-project above
 /web-projects/
 /scratch-project/
+
+# local-model test runs (see start-local.ps1) -- same research-data rationale as web-projects
+/web-projects-local/

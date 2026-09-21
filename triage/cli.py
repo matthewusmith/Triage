@@ -203,6 +203,40 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_score(args: argparse.Namespace) -> int:
+    from triage.eval.report import (
+        collect_and_score,
+        discover_project_dbs,
+        render_csv,
+        render_json,
+        render_table,
+    )
+
+    if args.project:
+        db_paths = [_project_paths(args.project)[2]]
+    else:
+        projects_dir = Path(args.all_projects)
+        if not projects_dir.is_dir():
+            print(f"{projects_dir} is not a directory.", file=sys.stderr)
+            return 2
+        db_paths = discover_project_dbs(projects_dir)
+        if not db_paths:
+            print(f"No projects (project.yaml + triage.db) found under {projects_dir}.", file=sys.stderr)
+            return 2
+
+    # Opening a missing SQLite path would silently create an empty database there and
+    # then report "no labels" -- fail loudly on a mistyped path instead.
+    missing = [p for p in db_paths if not p.exists()]
+    if missing:
+        print(f"No database at {missing[0]} -- check the --project path.", file=sys.stderr)
+        return 2
+
+    report = collect_and_score(db_paths)
+    render = {"table": render_table, "json": render_json, "csv": render_csv}[args.format]
+    print(render(report, len(db_paths)))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m triage")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -265,6 +299,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_status = sub.add_parser("status", help="Print progress counts")
     add_project_arg(p_status)
     p_status.set_defaults(func=cmd_status)
+
+    p_score = sub.add_parser(
+        "score", help="Score the pipeline's verdicts against your confirm/dismiss decisions"
+    )
+    target = p_score.add_mutually_exclusive_group(required=True)
+    target.add_argument("--project", help="Path to one project directory")
+    target.add_argument(
+        "--all-projects", metavar="DIR",
+        help="Pool every project under DIR (e.g. the web app's --projects-dir)",
+    )
+    p_score.add_argument("--format", choices=["table", "json", "csv"], default="table")
+    p_score.set_defaults(func=cmd_score)
 
     p_webapp = sub.add_parser("webapp", help="Run the analyst web UI")
     p_webapp.add_argument("--projects-dir", default="./web-projects", help="Root directory for auto-created projects")

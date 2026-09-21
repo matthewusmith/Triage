@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+from triage.env import load_env
 
 _IDENTIFIER_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*$")
 
@@ -69,6 +72,12 @@ class ProjectConfig(BaseModel):
     entities: list[EntityDef]
     indicators: list[IndicatorDef]
     model: ModelConfig = Field(default_factory=ModelConfig)
+    # Off by default: every report goes to the model for its relevance call. Turn on to
+    # skip the call for any report whose text contains none of an entity's name/aliases
+    # verbatim -- a cost saver for very large batches, at the price of silently missing
+    # reports that use a variant spelling ("Hezbollah" vs "Lebanese Hezbollah"). Skipped
+    # reports are always recorded and shown on the Screening tab, never dropped.
+    keyword_prefilter: bool = False
 
     @model_validator(mode="after")
     def _check_non_empty_and_unique(self) -> "ProjectConfig":
@@ -105,8 +114,55 @@ class ProjectConfig(BaseModel):
         return hashlib.sha256(blob).hexdigest()[:16]
 
 
+def _positive_int_from_env(name: str) -> int | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise ValueError(f"{name} must be a whole number of at least 1, got {raw!r}")
+    return value
+
+
+_TRUE_WORDS = {"1", "true", "yes", "on"}
+_FALSE_WORDS = {"0", "false", "no", "off"}
+
+
+def _bool_from_env(name: str) -> bool | None:
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return None
+    if raw in _TRUE_WORDS:
+        return True
+    if raw in _FALSE_WORDS:
+        return False
+    raise ValueError(f"{name} must be one of 1/true/yes/on or 0/false/no/off, got {raw!r}")
+
+
 def load_project_config(path: Path) -> ProjectConfig:
+    """Loads project.yaml, then applies the TRIAGE_MODEL / TRIAGE_MAX_CONCURRENCY /
+    TRIAGE_KEYWORD_PREFILTER environment overrides (from the shell or .env) on top. The
+    override is applied here, not by editing project.yaml, because the web app
+    regenerates project.yaml with a fixed model on every search -- and applying it at
+    load time means the value the pipeline records as each row's model_version is the
+    model that actually ran. None of these settings is part of config_hash(), so
+    switching models doesn't change a project's taxonomy hash."""
     path = Path(path)
     with open(path, encoding="utf-8") as f:
         raw = yaml.safe_load(f)
-    return ProjectConfig.model_validate(raw)
+    config = ProjectConfig.model_validate(raw)
+
+    load_env()
+    model_override = os.environ.get("TRIAGE_MODEL", "").strip()
+    if model_override:
+        config.model.name = model_override
+    concurrency_override = _positive_int_from_env("TRIAGE_MAX_CONCURRENCY")
+    if concurrency_override is not None:
+        config.model.max_concurrency = concurrency_override
+    prefilter_override = _bool_from_env("TRIAGE_KEYWORD_PREFILTER")
+    if prefilter_override is not None:
+        config.keyword_prefilter = prefilter_override
+    return config

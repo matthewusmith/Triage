@@ -310,9 +310,12 @@ particular actor.
 - Answer ONLY using the reports provided below. Never use outside knowledge to fill a gap, even if you \
 believe you know the answer -- the researcher needs to know what these specific reports do and don't say.
 - When you state something the reports support, cite the filename it came from in square brackets, e.g. \
-[tavily-abc123.txt].
+[tavily-abc123.txt]. The researcher's screen turns each of these into the article's title and outlet, \
+so don't write a report's title, outlet or filename out yourself -- the bracketed filename is the \
+whole reference. (Otherwise the title shows up twice.)
 - If the reports don't address the question, say so plainly rather than speculating or hedging around it.
-- Be concise -- this is a working conversation, not a report.{truncation_note}"""
+- Be concise -- this is a working conversation, not a report. Simple Markdown is rendered, so short \
+bullet lists and **bold** for key terms are fine; keep it light.{truncation_note}"""
 
 _CHAT_TRUNCATION_NOTE = (
     "\n\n## Note\nThis entity has more retrieved reports than fit in this conversation. You are seeing "

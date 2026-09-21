@@ -1,17 +1,19 @@
 """Pass 0: relevance triage, plus the deterministic entity-name/alias scan.
 
-The scan (triage.entity_scan.scan_for_entities) now does double duty. It still
-produces entity_scan_hits for the scan_llm_disagreement cross-check stored alongside
-every LLM-judged verdict, unchanged. But it also runs *before* the LLM call, and when
-it finds zero matches for every tracked entity/alias, the document is routed to a
-cheap fast-path verdict instead of an LLM call (see run_relevance_pass). This is a
-routing decision, not a hard skip: the fast-path result is a normal, visible,
-overridable relevance_verdicts row (verdict_source='scan_fastpath') that `--force`
-reprocesses through the full LLM path like any other document -- never a silent drop,
-per PRODUCT.md's "never hide a flagged finding" principle. It is deliberately
-conservative: it only skips the call when literally none of an entity's own
-name/aliases occur anywhere in the text, which is the one case a keyword scan is
-least likely to be wrong about a paraphrase/context-only LLM catch would have added.
+The scan (triage.entity_scan.scan_for_entities) always runs and produces
+entity_scan_hits for the scan_llm_disagreement cross-check stored alongside every
+LLM-judged verdict.
+
+It can also act as an opt-in pre-filter (ProjectConfig.keyword_prefilter, off by
+default): when it finds zero matches for every tracked entity/alias, the document is
+routed to a cheap fast-path verdict instead of an LLM call. That saves a call per
+unmatched report but is blunt -- it needs the name or an alias verbatim, so a report
+that says "Hezbollah" when the entity is "Lebanese Hezbollah" is skipped even though
+it's plainly on-topic. Hence off by default. When on, it is a routing decision, not a
+hard skip: the fast-path result is a normal, visible relevance_verdicts row
+(verdict_source='scan_fastpath') shown on the Screening tab, which "Ask the model" (or
+`--force`) sends through the full LLM path -- never a silent drop, per PRODUCT.md's
+"never hide a flagged finding" principle.
 """
 
 from __future__ import annotations
@@ -43,10 +45,18 @@ def run_relevance_pass(
     force: bool = False,
     max_concurrency: int | None = None,
     progress: Callable[[int, int], None] | None = None,
+    document_ids: list[int] | None = None,
 ) -> RunSummary:
+    """document_ids: judge exactly these reports, replacing any verdict they already
+    have (the Screening tab's "Ask the model"). Overrides force/limit, and bypasses the
+    keyword pre-filter -- asking the model about a report the pre-filter skipped must
+    actually ask the model."""
     summary = RunSummary()
 
-    if force:
+    if document_ids is not None:
+        wanted = set(document_ids)
+        rows = [r for r in store.all_documents() if r["id"] in wanted and r["ingestion_status"] == "ok"]
+    elif force:
         rows = [r for r in store.all_documents() if r["ingestion_status"] == "ok"]
         if limit:
             rows = rows[:limit]
@@ -70,9 +80,10 @@ def run_relevance_pass(
         if progress:
             progress(done, total)
 
-    # Route each document before any LLM call is scheduled: a zero-match scan skips
-    # straight to a fast-path verdict (on this, the main, thread); everything else
-    # becomes a pool item.
+    # Route each document before any LLM call is scheduled. With the opt-in pre-filter
+    # on, a zero-match scan skips straight to a fast-path verdict (on this, the main,
+    # thread); everything else becomes a pool item.
+    use_prefilter = config.keyword_prefilter and document_ids is None
     pool_items: list[tuple[dict, Document, dict[str, EntityScanHit]]] = []
     for row in rows:
         doc = load_one(Path(row["filepath"]))
@@ -81,7 +92,7 @@ def run_relevance_pass(
             continue
 
         scan_hits = scan_for_entities(doc.text, config)
-        if not any(hit.found for hit in scan_hits.values()):
+        if use_prefilter and not any(hit.found for hit in scan_hits.values()):
             store.insert_relevance_verdict_fastpath(
                 row["id"], scan_hits, project_config_hash=config.config_hash()
             )

@@ -38,6 +38,11 @@ CREATE TABLE IF NOT EXISTS relevance_verdicts (
     -- because the deterministic entity/alias scan found zero matches -- see
     -- triage.pipeline.relevance). Always visible/overridable, never a silent drop.
     verdict_source TEXT NOT NULL DEFAULT 'llm',
+    -- Set only when an analyst overrides a "not relevant" verdict (verdict_source becomes
+    -- 'analyst_override'): what the verdict's source was before, and when. The model's own
+    -- per-entity reasoning stays in relevance_entity_mentions, untouched.
+    prior_source TEXT,
+    overridden_at TEXT,
     created_at TEXT NOT NULL,
     UNIQUE(document_id)
 );
@@ -174,6 +179,8 @@ class TriageStore:
         self.conn.commit()
         self._add_column_if_missing("relevance_verdicts", "verdict_source", "TEXT NOT NULL DEFAULT 'llm'")
         self._add_column_if_missing("analyst_review", "source", "TEXT NOT NULL DEFAULT 'human'")
+        self._add_column_if_missing("relevance_verdicts", "prior_source", "TEXT")
+        self._add_column_if_missing("relevance_verdicts", "overridden_at", "TEXT")
 
     def _add_column_if_missing(self, table: str, column: str, definition: str) -> None:
         if not self.conn.execute(
@@ -336,11 +343,72 @@ class TriageStore:
         self.conn.commit()
 
     def relevant_entities_for(self, document_id: int) -> list[str]:
+        """The entities extraction should look for in this document: the ones the model
+        marked as mentioned -- or, for a report the analyst included over the model's
+        "not relevant" verdict, every entity the model was asked about (its own
+        `mentioned` flags are exactly what the analyst disagreed with)."""
+        verdict = self.conn.execute(
+            "SELECT verdict_source FROM relevance_verdicts WHERE document_id = ?", (document_id,)
+        ).fetchone()
+        where = "" if verdict and verdict["verdict_source"] == "analyst_override" else " AND mentioned = 1"
         rows = self.conn.execute(
-            "SELECT entity_name FROM relevance_entity_mentions WHERE document_id = ? AND mentioned = 1",
+            f"SELECT entity_name FROM relevance_entity_mentions WHERE document_id = ?{where}",
             (document_id,),
         ).fetchall()
         return [r["entity_name"] for r in rows]
+
+    def override_relevance(self, document_ids: list[int]) -> int:
+        """Marks reports the model judged not relevant as relevant, on the analyst's
+        say-so, so extraction will run on them. Records what the verdict was before
+        (prior_source) and when (overridden_at) instead of erasing it; a report with no
+        verdict, or already overridden, is left alone. Returns how many changed."""
+        changed = 0
+        for document_id in document_ids:
+            cur = self.conn.execute(
+                """UPDATE relevance_verdicts
+                   SET document_relevant = 1, prior_source = verdict_source,
+                       verdict_source = 'analyst_override', overridden_at = ?
+                   WHERE document_id = ? AND verdict_source != 'analyst_override'""",
+                (_now(), document_id),
+            )
+            changed += cur.rowcount
+        self.conn.commit()
+        return changed
+
+    def screening_rows(self) -> list[sqlite3.Row]:
+        """One row per stored report with its screening verdict (if any) and how many
+        findings came out of it -- everything the Screening tab needs except the
+        per-entity reasoning (see relevance_mentions_by_document)."""
+        return self.conn.execute(
+            """SELECT d.id AS document_id, d.filename, d.filepath, d.char_count, d.ingestion_status,
+                      rv.document_relevant, rv.verdict_source, rv.model_version,
+                      rv.project_config_hash, rv.created_at AS judged_at,
+                      rv.prior_source, rv.overridden_at,
+                      (SELECT COUNT(*) FROM datapoints dp WHERE dp.document_id = d.id) AS finding_count,
+                      (SELECT GROUP_CONCAT(DISTINCT dp.indicator_name)
+                         FROM datapoints dp WHERE dp.document_id = d.id) AS finding_indicators
+               FROM documents d
+               LEFT JOIN relevance_verdicts rv ON rv.document_id = d.id
+               ORDER BY d.id"""
+        ).fetchall()
+
+    def relevance_mentions_by_document(self) -> dict[int, list[dict]]:
+        """The model's per-entity judgement for every report: mentioned or not, which
+        indicators it said were touched, its one-line reason, and whether the
+        deterministic scan found the name where the model said it wasn't there."""
+        out: dict[int, list[dict]] = {}
+        for r in self.conn.execute(
+            """SELECT document_id, entity_name, mentioned, indicators_touched, reason, scan_llm_disagreement
+               FROM relevance_entity_mentions ORDER BY document_id, id"""
+        ):
+            out.setdefault(r["document_id"], []).append({
+                "entity": r["entity_name"],
+                "mentioned": bool(r["mentioned"]),
+                "indicators_touched": [i for i in (r["indicators_touched"] or "").split(",") if i],
+                "reason": r["reason"] or "",
+                "scan_disagreement": bool(r["scan_llm_disagreement"]),
+            })
+        return out
 
     # --- datapoints ----------------------------------------------------------------
 
@@ -441,6 +509,92 @@ class TriageStore:
         where = (" AND " + " AND ".join(clauses)) if clauses else ""
         return where, params
 
+    # A report's place in the by_report queue, from the state of *all* its findings
+    # (deliberately not narrowed by whatever filter is active): 0 = it has a flagged
+    # (overstated/unsupported) finding nobody has reviewed yet, 1 = it has some
+    # unreviewed finding, 2 = every finding is reviewed. Flagged-first prioritization
+    # therefore survives, just applied to whole reports instead of single findings.
+    _REPORT_PRIORITY_SQL = """(
+        SELECT MIN(CASE
+            WHEN dp2.verification_status IN ('overstated', 'unsupported')
+                 AND COALESCE(ar2.status, 'unreviewed') = 'unreviewed' THEN 0
+            WHEN COALESCE(ar2.status, 'unreviewed') = 'unreviewed' THEN 1
+            ELSE 2 END)
+        FROM datapoints dp2
+        LEFT JOIN analyst_review ar2 ON ar2.datapoint_id = dp2.id
+        WHERE dp2.document_id = dp.document_id
+    )"""
+
+    @classmethod
+    def _order_clause(cls, sort: str) -> str:
+        """ORDER BY for datapoints_with_review / finding_queue -- one definition, so the
+        Findings table and the reader's queue can never disagree about order. Needs the
+        callers' aliases: dp (datapoints), d (documents), ar (analyst_review).
+
+        by_report: reports needing attention first (see _REPORT_PRIORITY_SQL), then in
+        ingest order; within a report, grouped by indicator. Every finding from one
+        report is contiguous, which is the whole point -- reviewing walks a report once
+        instead of revisiting it under each indicator."""
+        base = "dp.entity_name, dp.indicator_name, d.filename, dp.id"
+        if sort == "needs_review_first":
+            return (
+                "CASE WHEN dp.verification_status IN ('overstated', 'unsupported') THEN 0 ELSE 1 END, "
+                "CASE WHEN COALESCE(ar.status, 'unreviewed') = 'unreviewed' THEN 0 ELSE 1 END, " + base
+            )
+        if sort == "by_report":
+            return f"{cls._REPORT_PRIORITY_SQL}, d.id, dp.entity_name, dp.indicator_name, dp.id"
+        return base
+
+    def finding_queue(
+        self,
+        entity: str | None = None,
+        indicator: str | None = None,
+        review_status: str | None = None,
+        verification_status: str | None = None,
+        document_id: int | None = None,
+        sort: str = "default",
+    ) -> list[sqlite3.Row]:
+        """Every matching finding's (id, document_id) in `sort` order, unpaginated -- the
+        reader's navigation list. Ids only, so it stays cheap for a whole project, and
+        it shares _review_filters/_order_clause with datapoints_with_review so the two
+        always agree on what matches and in what order."""
+        where, params = self._review_filters(entity, indicator, review_status, verification_status, document_id)
+        return self.conn.execute(
+            f"""SELECT dp.id, dp.document_id
+                FROM datapoints dp
+                JOIN documents d ON d.id = dp.document_id
+                LEFT JOIN analyst_review ar ON ar.datapoint_id = dp.id
+                WHERE 1=1{where}
+                ORDER BY {self._order_clause(sort)}""",
+            params,
+        ).fetchall()
+
+    def document_review_progress(self, document_ids: list[int]) -> dict[int, dict[str, int]]:
+        """Per report: how many findings it has in total, how many the analyst has
+        decided, and how many flagged ones are still undecided. Unfiltered on purpose --
+        a report's progress is a property of the report, not of the current view."""
+        if not document_ids:
+            return {}
+        marks = ",".join("?" for _ in document_ids)
+        rows = self.conn.execute(
+            f"""SELECT dp.document_id,
+                       COUNT(*) AS total,
+                       SUM(COALESCE(ar.status, 'unreviewed') != 'unreviewed') AS reviewed,
+                       SUM(dp.verification_status IN ('overstated', 'unsupported')
+                           AND COALESCE(ar.status, 'unreviewed') = 'unreviewed') AS flagged_unreviewed
+                FROM datapoints dp
+                LEFT JOIN analyst_review ar ON ar.datapoint_id = dp.id
+                WHERE dp.document_id IN ({marks})
+                GROUP BY dp.document_id""",
+            list(document_ids),
+        ).fetchall()
+        return {
+            r["document_id"]: {
+                "total": r["total"], "reviewed": r["reviewed"], "flagged_unreviewed": r["flagged_unreviewed"],
+            }
+            for r in rows
+        }
+
     def datapoints_with_review(
         self,
         entity: str | None = None,
@@ -456,19 +610,15 @@ class TriageStore:
         (defaulting to 'unreviewed'/'human' for datapoints no one has looked at yet).
 
         sort='needs_review_first' bubbles flagged (overstated/unsupported) and
-        still-unreviewed findings to the top; sort='default' keeps the original
+        still-unreviewed findings to the top; sort='by_report' keeps each report's
+        findings together (see _order_clause); sort='default' keeps the original
         entity/indicator/filename/id ordering. limit/offset paginate; omitting limit
         returns every matching row, as before. document_id narrows to every finding
         from one report regardless of the other filters -- the report reader's
         "other findings in this report" list uses this to see past whatever
         indicator/status/review filter is active in the Findings tab."""
         where, params = self._review_filters(entity, indicator, review_status, verification_status, document_id)
-        order = "dp.entity_name, dp.indicator_name, d.filename, dp.id"
-        if sort == "needs_review_first":
-            order = (
-                "CASE WHEN dp.verification_status IN ('overstated', 'unsupported') THEN 0 ELSE 1 END, "
-                "CASE WHEN COALESCE(ar.status, 'unreviewed') = 'unreviewed' THEN 0 ELSE 1 END, " + order
-            )
+        order = self._order_clause(sort)
         query = f"""
             SELECT dp.*, d.filename, d.title, d.filepath,
                    COALESCE(ar.status, 'unreviewed') AS review_status,
@@ -510,6 +660,32 @@ class TriageStore:
             (datapoint_id, status, note, source, _now()),
         )
         self.conn.commit()
+
+    def human_labeled_findings(self) -> list[sqlite3.Row]:
+        """Findings an analyst personally confirmed or dismissed -- the only ground
+        truth this database has. Deliberately excludes source='auto_rule' rows: those
+        are the pipeline's own grounding/verification verdicts restated as a decision,
+        so scoring the pipeline against them would be circular."""
+        return self.conn.execute(
+            """SELECT dp.id, dp.entity_name, dp.indicator_name, dp.grounding_status,
+                      dp.verification_status, ar.status AS decision
+               FROM datapoints dp
+               JOIN analyst_review ar ON ar.datapoint_id = dp.id
+               WHERE ar.source = 'human' AND ar.status IN ('confirmed', 'dismissed')
+               ORDER BY dp.id"""
+        ).fetchall()
+
+    def review_label_counts(self) -> dict[str, int]:
+        """How much of the findings table is usable as ground truth: total findings,
+        human_labeled, auto_rule (excluded from scoring), and unlabeled (never opened,
+        or reset to 'unreviewed')."""
+        total, human, auto = self.conn.execute(
+            """SELECT COUNT(*),
+                      COALESCE(SUM(ar.source = 'human' AND ar.status IN ('confirmed', 'dismissed')), 0),
+                      COALESCE(SUM(ar.source = 'auto_rule'), 0)
+               FROM datapoints dp LEFT JOIN analyst_review ar ON ar.datapoint_id = dp.id"""
+        ).fetchone()
+        return {"total": total, "human_labeled": human, "auto_rule": auto, "unlabeled": total - human - auto}
 
     # --- confidence-based auto-triage ------------------------------------------------
 
