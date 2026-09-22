@@ -296,6 +296,13 @@ reasoning is kept and the report is labelled "Included by you". A report the mod
 against an earlier version of your indicators is flagged, since editing indicators does not
 re-judge reports already screened.
 
+**Chat: ad-hoc questions over the retrieved reports.** The Chat tab lets you ask a free-form
+question about everything Triage retrieved for that entity -- things that don't map onto one of
+your defined indicators, so they'd never show up as a finding. Answers are grounded only in the
+project's own reports, with clickable `[filename]` citations back to the source article. This is
+a separate conversation from the pipeline's own extraction/verification calls and isn't checked
+the same two ways a finding is -- treat it as a research aid, not a finding.
+
 ## Trying it against a local model (no API spend)
 
 Triage talks to Anthropic's Messages API, and LM Studio's local server speaks the same
