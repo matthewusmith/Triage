@@ -28,6 +28,61 @@ function scrollToTop() {
   try { window.scrollTo(0, 0); } catch (e) { /* no-op */ }
 }
 
+/* ---------- loading skeletons (shape-matched placeholders, see styles.css) ---------- */
+
+function skeletonLine(mod) {
+  return '<div class="skeleton skeleton-line' + (mod ? ' ' + mod : '') + '"></div>';
+}
+
+function skeletonSourceRow() {
+  return '<div class="skeleton-source-row"><div>' + skeletonLine('sm') + skeletonLine('xs') + '</div>' +
+    '<div class="skeleton skeleton-line xs" style="width:70px;margin:0;"></div></div>';
+}
+
+// Sidebar's "Tracked entities" list, before the first /api/projects response lands.
+function renderSidebarSkeleton() {
+  var row = '<div class="skeleton-sidebar-row">' + skeletonLine() + skeletonLine() + '</div>';
+  return row + row + row;
+}
+
+// A tracked entity's expanded run history, before /api/projects/:slug/runs resolves.
+function renderRunHistorySkeleton() {
+  return '<div class="sidebar-run-history">' + skeletonLine('md') + skeletonLine('sm') + '</div>';
+}
+
+// The results page shell (Overview shape), before /overview resolves -- shown regardless
+// of which tab was last open, since no tab can render until the overview itself loads.
+function renderResultsSkeleton() {
+  return (
+    '<div class="page">' +
+      '<div class="skeleton skeleton-line title"></div>' +
+      '<div class="skeleton skeleton-line sm" style="margin-bottom:24px;"></div>' +
+      '<div class="skeleton" style="height:38px;width:340px;border-radius:6px 6px 0 0;margin-bottom:28px;"></div>' +
+      '<div class="card-grid"><div class="skeleton skeleton-card"></div><div class="skeleton skeleton-card"></div></div>' +
+      '<div class="source-list">' + skeletonSourceRow() + skeletonSourceRow() + skeletonSourceRow() + '</div>' +
+    '</div>'
+  );
+}
+
+// The screening list, before /screening resolves.
+function renderScreeningSkeleton() {
+  return skeletonLine('sm') + '<div style="margin:14px 0 16px;">' + skeletonLine('lg') + '</div>' +
+    '<div class="screening-list">' + skeletonSourceRow() + skeletonSourceRow() + skeletonSourceRow() + '</div>';
+}
+
+// The report reader (with the margin note) or a plain document read (without it), before
+// the article body has loaded.
+function renderReadingSkeleton(withMarginNote) {
+  var body =
+    '<div class="skeleton skeleton-line title" style="width:70%;"></div>' +
+    '<div class="skeleton skeleton-line sm" style="margin-bottom:28px;"></div>' +
+    skeletonLine('lg') + skeletonLine('lg') + skeletonLine('md') +
+    '<div style="height:12px;"></div>' +
+    skeletonLine('lg') + skeletonLine('sm');
+  if (!withMarginNote) return '<div class="page"><div style="max-width:720px;">' + body + '</div></div>';
+  return '<div class="page"><div class="report-grid"><div>' + body + '</div><div class="skeleton skeleton-margin-note"></div></div></div>';
+}
+
 function apiGet(url) {
   return fetch(url).then(function (r) {
     if (!r.ok) return r.json().catch(function () { return {}; }).then(function (b) { throw new Error(b.error || ('Request failed: ' + url)); });
@@ -80,7 +135,10 @@ var STATUS_COLORS = {
 var REVIEW_COLORS = {
   confirmed: { bg: 'var(--confirmed-bg)', fg: 'var(--confirmed-fg)' },
   dismissed: { bg: 'var(--dismissed-bg)', fg: 'var(--dismissed-fg)' },
-  unreviewed: { bg: 'var(--unreviewed-bg)', fg: 'var(--unreviewed-fg)' }
+  // ink-muted, not the tan-on-tan pencil-faint pair -- that combination is ~2.3:1 and
+  // fails WCAG AA for the pill's own text. SCREENING_NEUTRAL below reuses this rather
+  // than redefining it, so the fix can't drift out of sync between tabs again.
+  unreviewed: { bg: 'var(--unreviewed-bg)', fg: 'var(--ink-muted)' }
 };
 
 /* ---------- state ---------- */
@@ -199,17 +257,17 @@ function currentTimeframePayload() {
 var app = document.getElementById('app');
 
 function render() {
-  var mainHtml = renderTopBar();
-  if (state.view === 'search') mainHtml += renderSearchView();
-  else if (state.view === 'results') mainHtml += renderResultsView();
-  else if (state.view === 'report') mainHtml += renderReportView();
-  else if (state.view === 'document') mainHtml += renderDocumentView();
+  var viewHtml = '';
+  if (state.view === 'search') viewHtml = renderSearchView();
+  else if (state.view === 'results') viewHtml = renderResultsView();
+  else if (state.view === 'report') viewHtml = renderReportView();
+  else if (state.view === 'document') viewHtml = renderDocumentView();
 
   var html =
     '<div class="app-shell">' +
       renderSidebar() +
       (state.sidebarOpen ? '<div class="sidebar-scrim" id="sidebar-scrim"></div>' : '') +
-      '<div class="app-main">' + mainHtml + '</div>' +
+      '<div class="app-main">' + renderTopBar() + '<main id="main-content">' + viewHtml + '</main></div>' +
     '</div>';
   if (state.toast) html += '<div class="toast" role="status" aria-live="polite">' + esc(state.toast) + '</div>';
   app.innerHTML = html;
@@ -221,12 +279,12 @@ function render() {
 
 function renderTopBar() {
   return (
-    '<div class="topbar">' +
+    '<header class="topbar">' +
       '<div style="display:flex;align-items:baseline;">' +
         '<span class="wordmark">TRIAGE</span><span class="tagline">Press reporting analysis</span>' +
       '</div>' +
       '<button id="btn-toggle-sidebar" class="icon-btn sidebar-toggle-btn" aria-label="Tracked entities">' + icon('menu') + '</button>' +
-    '</div>'
+    '</header>'
   );
 }
 
@@ -265,7 +323,7 @@ function formatRunCounts(run) {
 function renderSidebar() {
   var rows;
   if (!state.projectsLoaded) {
-    rows = '<p class="sidebar-empty">Loading…</p>';
+    rows = renderSidebarSkeleton();
   } else if (!state.projects.length) {
     rows = '<p class="sidebar-empty">No entities yet.</p>';
   } else {
@@ -275,7 +333,7 @@ function renderSidebar() {
       var history = '';
       if (expanded) {
         if (!state.expandedRuns) {
-          history = '<div class="sidebar-run-history"><p class="sidebar-run-meta">Loading…</p></div>';
+          history = renderRunHistorySkeleton();
         } else if (!state.expandedRuns.length) {
           history = '<div class="sidebar-run-history"><p class="sidebar-run-meta">No search runs recorded.</p></div>';
         } else {
@@ -305,11 +363,11 @@ function renderSidebar() {
     }).join('');
   }
   return (
-    '<div class="sidebar' + (state.sidebarOpen ? ' open' : '') + '">' +
+    '<nav class="sidebar' + (state.sidebarOpen ? ' open' : '') + '" aria-label="Tracked entities">' +
       '<button id="btn-new-search" class="sidebar-new-search">' + icon('plus') + ' New search</button>' +
       '<p class="sidebar-section-label">Tracked entities</p>' +
       '<div class="sidebar-entity-list">' + rows + '</div>' +
-    '</div>'
+    '</nav>'
   );
 }
 
@@ -410,14 +468,16 @@ function bindSidebarEvents() {
 function renderSearchView() {
   var aliasChips = state.aliases.map(function (a, i) {
     return '<span style="display:inline-flex;align-items:center;gap:6px;background:var(--surface-alt);border:1px solid var(--border);border-radius:999px;padding:6px 8px 6px 14px;font-size:14px;">' +
-      esc(a) + '<button class="icon-btn remove-alias" data-index="' + i + '" aria-label="Remove alias ' + esc(a) + '" style="width:20px;height:20px;">' + icon('x') + '</button></span>';
+      esc(a) + '<button class="icon-btn remove-alias" data-index="' + i + '" aria-label="Remove alias ' + esc(a) + '">' + icon('x') + '</button></span>';
   }).join('');
 
   var indicatorRows = state.indicators.map(function (ind, i) {
     return '<div style="position:relative;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:16px 44px 16px 16px;">' +
-      '<button class="icon-btn remove-indicator" data-index="' + i + '" aria-label="Remove indicator ' + (i + 1) + '" style="position:absolute;top:12px;right:12px;width:24px;height:24px;">' + icon('x') + '</button>' +
-      '<input type="text" class="indicator-name" data-index="' + i + '" value="' + esc(ind.name) + '" placeholder="Indicator name, e.g. Leadership" style="margin-bottom:8px;font-size:15px;font-weight:600;background:#FDFBF6;">' +
-      '<textarea class="indicator-desc" data-index="' + i + '" rows="2" placeholder="What counts as evidence for this indicator?" style="background:#FDFBF6;">' + esc(ind.description) + '</textarea>' +
+      '<button class="icon-btn remove-indicator" data-index="' + i + '" aria-label="Remove indicator ' + (i + 1) + '" style="position:absolute;top:12px;right:12px;">' + icon('x') + '</button>' +
+      '<label class="visually-hidden" for="indicator-name-' + i + '">Indicator ' + (i + 1) + ' name</label>' +
+      '<input type="text" id="indicator-name-' + i + '" class="indicator-name" data-index="' + i + '" value="' + esc(ind.name) + '" placeholder="Indicator name, e.g. Leadership" style="margin-bottom:8px;font-size:15px;font-weight:600;background:var(--ledger-cream);">' +
+      '<label class="visually-hidden" for="indicator-desc-' + i + '">Indicator ' + (i + 1) + ' description</label>' +
+      '<textarea id="indicator-desc-' + i + '" class="indicator-desc" data-index="' + i + '" rows="2" placeholder="What counts as evidence for this indicator?" style="background:var(--ledger-cream);">' + esc(ind.description) + '</textarea>' +
     '</div>';
   }).join('');
 
@@ -429,9 +489,9 @@ function renderSearchView() {
 
   var customBlock = customActive ? (
     '<div style="display:flex;gap:12px;margin-bottom:8px;">' +
-      '<div style="flex:1;"><label style="display:block;font-size:12px;color:var(--ink-muted);margin-bottom:6px;">Start date</label>' +
+      '<div style="flex:1;"><label style="display:block;font-size:12px;color:var(--ink-muted);margin-bottom:6px;" for="custom-start">Start date</label>' +
         '<input type="date" id="custom-start" value="' + esc(state.customStart) + '"></div>' +
-      '<div style="flex:1;"><label style="display:block;font-size:12px;color:var(--ink-muted);margin-bottom:6px;">End date</label>' +
+      '<div style="flex:1;"><label style="display:block;font-size:12px;color:var(--ink-muted);margin-bottom:6px;" for="custom-end">End date</label>' +
         '<input type="date" id="custom-end" value="' + esc(state.customEnd) + '"></div>' +
     '</div>' +
     (!isTimeframeValid() ? '<p style="font-size:13px;color:var(--overstated-fg);margin:0 0 8px;">Enter both a start and end date to continue.</p>' : '')
@@ -461,10 +521,10 @@ function renderSearchView() {
       progressiveBanner +
       loadExampleBlock +
 
-      '<div style="margin-bottom:28px;"><label class="field-label">Group</label>' +
+      '<div style="margin-bottom:28px;"><label class="field-label" for="group-name">Group</label>' +
         '<input type="text" id="group-name" value="' + esc(state.groupName) + '" placeholder="e.g. Sinaloa Cartel"></div>' +
 
-      '<div style="margin-bottom:36px;"><label class="field-label">Also known as <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">(optional)</span></label>' +
+      '<div style="margin-bottom:36px;"><label class="field-label" for="alias-input">Also known as <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">(optional)</span></label>' +
         '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">' + aliasChips + '</div>' +
         '<div style="display:flex;gap:8px;"><input type="text" id="alias-input" value="' + esc(state.aliasInput) + '" placeholder="Add an alias and press Enter">' +
         '<button id="btn-add-alias" class="secondary-btn" style="border-color:#D9CFBC;color:var(--ink);">Add</button></div></div>' +
@@ -493,14 +553,12 @@ function renderSearchView() {
 
 function renderResultsView() {
   var ov = state.overview;
-  if (!ov) return '<div class="page"><p>Loading…</p></div>';
+  if (!ov) return renderResultsSkeleton();
 
   var TAB_LABELS = { overview: 'Overview', findings: 'Findings', screening: 'Screening', chat: 'Chat' };
   var tabs = ['overview', 'findings', 'screening', 'chat'].map(function (t) {
     var active = state.resultsTab === t;
-    return '<button class="results-tab" data-tab="' + t + '" style="padding:10px 18px;font-size:14px;font-weight:600;border:none;border-radius:6px 6px 0 0;cursor:pointer;background:' +
-      (active ? 'var(--accent)' : 'transparent') + ';color:' + (active ? '#fff' : 'var(--ink-muted)') + ';">' +
-      TAB_LABELS[t] + '</button>';
+    return '<button class="results-tab' + (active ? ' active' : '') + '" data-tab="' + t + '">' + TAB_LABELS[t] + '</button>';
   }).join('');
 
   var stats = ov.stats;
@@ -578,7 +636,7 @@ function renderSearchCriteriaModal(ov) {
 
   return (
     '<div class="modal-scrim" id="search-criteria-scrim"></div>' +
-    '<div class="modal" role="dialog" aria-label="Search criteria">' +
+    '<div class="modal" role="dialog" aria-modal="true" aria-label="Search criteria">' +
       '<div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:20px;">' +
         '<div>' +
           '<p class="section-label" style="margin:0 0 4px;">Search criteria</p>' +
@@ -596,9 +654,19 @@ function renderSearchCriteriaModal(ov) {
   );
 }
 
+// Closes the search-criteria modal and returns focus to the button that opened it --
+// paired with focusing #btn-close-criteria on open, this keeps keyboard/screen-reader
+// focus from getting lost when the modal unmounts.
+function closeSearchCriteria() {
+  state.searchCriteriaOpen = false;
+  render();
+  var trigger = document.getElementById('btn-search-criteria');
+  if (trigger) trigger.focus();
+}
+
 function renderOverviewTab(ov) {
   var cards = ov.indicators.map(function (card) {
-    return '<div class="indicator-card open-indicator" data-slug="' + esc(card.slug) + '">' +
+    return '<div class="indicator-card open-indicator" data-slug="' + esc(card.slug) + '" role="button" tabindex="0">' +
       '<p class="name">' + esc(card.name) + '</p>' +
       '<p class="summary">' + (card.summary ? esc(card.summary) : '<em style="color:var(--ink-faint);">Summary not generated yet.</em>') + '</p>' +
       '<p class="stats">' + card.count + ' findings &middot; ' + card.supported + ' supported &middot; ' + card.overstated + ' overstated</p>' +
@@ -712,13 +780,13 @@ function renderFindingsTab() {
       lastDocumentId = f.document_id;
       groupRow = renderReportGroupRow(f.document_id);
     }
-    return groupRow + '<tr class="finding-row" data-id="' + f.id + '">' +
+    return groupRow + '<tr class="finding-row" data-id="' + f.id + '" role="button" tabindex="0">' +
       '<td style="width:22px;"><input type="checkbox" class="row-select" data-id="' + f.id + '" aria-label="Select finding"' + (checked ? ' checked' : '') + '></td>' +
-      '<td style="width:150px;font-size:13px;color:var(--ink-muted);">' + esc(f.indicator) + '</td>' +
-      '<td><p class="finding-assessment">' + esc(f.assessment) + '</p><p class="finding-quote">&ldquo;' + esc(f.evidence_quote.slice(0, 110)) + (f.evidence_quote.length > 110 ? '…' : '') + '&rdquo;</p></td>' +
-      '<td style="width:110px;"><span class="status-pill" style="background:' + sc.bg + ';color:' + sc.fg + ';">' + f.verification_status.charAt(0).toUpperCase() + f.verification_status.slice(1) + '</span></td>' +
-      '<td style="width:140px;"><span class="status-pill" style="background:' + rc.bg + ';color:' + rc.fg + ';">' + esc(reviewLabelFor(f)) + '</span></td>' +
-      '<td style="width:190px;font-size:13px;color:var(--accent);text-decoration:underline;">' + esc(f.filename) + '</td>' +
+      '<td data-label="Indicator" style="width:150px;font-size:13px;color:var(--ink-muted);">' + esc(f.indicator) + '</td>' +
+      '<td data-label="Finding"><p class="finding-assessment">' + esc(f.assessment) + '</p><p class="finding-quote">&ldquo;' + esc(f.evidence_quote.slice(0, 110)) + (f.evidence_quote.length > 110 ? '…' : '') + '&rdquo;</p></td>' +
+      '<td data-label="Verification" style="width:110px;"><span class="status-pill" style="background:' + sc.bg + ';color:' + sc.fg + ';">' + f.verification_status.charAt(0).toUpperCase() + f.verification_status.slice(1) + '</span></td>' +
+      '<td data-label="Review" style="width:140px;"><span class="status-pill" style="background:' + rc.bg + ';color:' + rc.fg + ';">' + esc(reviewLabelFor(f)) + '</span></td>' +
+      '<td data-label="Source" style="width:190px;font-size:13px;color:var(--accent);text-decoration:underline;">' + esc(f.filename) + '</td>' +
     '</tr>';
   }).join('');
 
@@ -762,7 +830,7 @@ function renderFindingsTab() {
     autoTriageBar +
     bulkBar +
     '<div style="margin-bottom:20px;">' +
-      '<label class="field-label" style="display:inline-block;margin-right:8px;">Add your own reports</label>' +
+      '<label class="field-label" for="upload-input" style="display:inline-block;margin-right:8px;">Add your own reports</label>' +
       '<input type="file" id="upload-input" multiple accept=".pdf,.txt,.md" style="font-size:13px;">' +
       (state.uploadBusy ? '<span style="font-size:13px;color:var(--ink-muted);margin-left:8px;">Processing…</span>' : '') +
     '</div>' +
@@ -774,9 +842,9 @@ function renderFindingsTab() {
 
 /* ---------- screening (what happened to every retrieved report, and why) ---------- */
 
-// The app's 'unreviewed' pill color (#A69C8B on tan, ~2.3:1) is too faint for a verdict
-// an analyst needs to read, so the neutral outcomes use the muted ink color instead (~5:1).
-var SCREENING_NEUTRAL = { bg: 'var(--unreviewed-bg)', fg: 'var(--ink-muted)' };
+// Screening's neutral outcomes (not_relevant, unjudged, unreadable, no_findings) share
+// the same ink-muted-on-tan pair as REVIEW_COLORS.unreviewed -- see the comment there.
+var SCREENING_NEUTRAL = REVIEW_COLORS.unreviewed;
 
 // Text + color together (never color alone). "Skipped" gets the caution color because a
 // report the model never saw is the outcome most likely to hide something that matters.
@@ -927,7 +995,7 @@ function renderScreeningTab() {
     return '<div class="error-banner">' + esc(state.screeningError) + '</div>';
   }
   var s = state.screening;
-  if (!s) return '<p style="color:var(--ink-muted);">Loading…</p>';
+  if (!s) return renderScreeningSkeleton();
 
   var f = s.funnel;
   var indicatorName = {};
@@ -1180,7 +1248,7 @@ function renderChatTab() {
       '</div>' +
       '<div class="chat-messages" id="chat-messages">' + (emptyState || messages) + thinking + '</div>' +
       '<div class="chat-input-row">' +
-        '<textarea id="chat-input" rows="2" placeholder="Ask about these reports…"' + (state.chatBusy ? ' disabled' : '') + '>' + esc(state.chatInput) + '</textarea>' +
+        '<textarea id="chat-input" aria-label="Message" rows="2" placeholder="Ask about these reports…"' + (state.chatBusy ? ' disabled' : '') + '>' + esc(state.chatInput) + '</textarea>' +
         '<button id="btn-chat-send" class="primary-btn"' + (state.chatBusy ? ' disabled' : '') + '>Send</button>' +
       '</div>' +
     '</div>'
@@ -1197,7 +1265,7 @@ function renderDocumentView() {
     return '<div class="page"><div class="error-banner">' + esc(state.reportError) + '</div>' +
       '<button id="btn-back-results" class="ghost-btn" style="padding:0;">' + icon('back') + ' Back to results</button></div>';
   }
-  if (!doc) return '<div class="page"><p>Loading…</p></div>';
+  if (!doc) return renderReadingSkeleton(false);
 
   var paragraphs = doc.body.split(/\n+/).filter(function (p) { return p.trim(); })
     .map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('');
@@ -1232,7 +1300,7 @@ function renderReportView() {
     return '<div class="page"><div class="error-banner">' + esc(state.reportError) + '</div>' +
       '<button id="btn-back-results" class="ghost-btn" style="padding:0;">' + icon('back') + ' Back to results</button></div>';
   }
-  if (!f || !doc) return '<div class="page"><p>Loading…</p></div>';
+  if (!f || !doc) return renderReadingSkeleton(true);
 
   var qc = queueContext(f);
   var hasPrev = qc.hasPrev;
@@ -1304,8 +1372,8 @@ function renderReportView() {
           '<span class="status-pill" style="background:' + sc.bg + ';color:' + sc.fg + ';margin-bottom:12px;">' + f.verification_status.charAt(0).toUpperCase() + f.verification_status.slice(1) + '</span>' +
           (f.verification_note ? '<p style="font-size:13px;line-height:1.5;color:var(--ink-muted);margin:0 0 16px;padding-top:12px;border-top:1px solid var(--border-soft);">' + esc(f.verification_note) + '</p>' : '') +
           '<div style="padding-top:16px;border-top:1px solid var(--border-soft);">' +
-            '<p style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--ink-faint);margin:0 0 10px;">Your review</p>' +
-            '<textarea id="review-note" rows="3" placeholder="Add a note for your own review (optional)" style="margin-bottom:12px;font-size:13px;background:#FDFBF6;">' + esc(f.review_note) + '</textarea>' +
+            '<p id="review-note-label" style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--ink-faint);margin:0 0 10px;">Your review</p>' +
+            '<textarea id="review-note" aria-labelledby="review-note-label" rows="3" placeholder="Add a note for your own review (optional)" style="margin-bottom:12px;font-size:13px;background:var(--ledger-cream);">' + esc(f.review_note) + '</textarea>' +
             '<div style="display:flex;gap:8px;">' +
               // Confirm carries the same button-primary weight DESIGN.md itself names
               // ("Confirm & next" is its own example) whenever a decision hasn't been
@@ -1792,28 +1860,35 @@ function bindEvents() {
       };
     });
     // #btn-export only exists once renderResultsView() has real overview data --
-    // while it's still showing the bare "Loading…" placeholder, this element (and
-    // everything below it) isn't in the DOM yet.
+    // while it's still showing the results skeleton, this element (and everything
+    // below it) isn't in the DOM yet.
     var exportBtn = q('#btn-export');
     if (exportBtn) exportBtn.onclick = doExport;
     var dismissNoticeBtn = q('#btn-dismiss-run-notice');
     if (dismissNoticeBtn) dismissNoticeBtn.onclick = function () { state.runNotice = null; render(); };
     var criteriaBtn = q('#btn-search-criteria');
-    if (criteriaBtn) criteriaBtn.onclick = function () { state.searchCriteriaOpen = true; render(); };
+    if (criteriaBtn) criteriaBtn.onclick = function () {
+      state.searchCriteriaOpen = true;
+      render();
+      var closeBtn = document.getElementById('btn-close-criteria');
+      if (closeBtn) closeBtn.focus();
+    };
     var closeCriteriaBtn = q('#btn-close-criteria');
-    if (closeCriteriaBtn) closeCriteriaBtn.onclick = function () { state.searchCriteriaOpen = false; render(); };
+    if (closeCriteriaBtn) closeCriteriaBtn.onclick = closeSearchCriteria;
     var criteriaScrim = q('#search-criteria-scrim');
-    if (criteriaScrim) criteriaScrim.onclick = function () { state.searchCriteriaOpen = false; render(); };
+    if (criteriaScrim) criteriaScrim.onclick = closeSearchCriteria;
 
     if (state.resultsTab === 'overview') {
       qa('.open-indicator').forEach(function (card) {
-        card.onclick = function () {
+        var open = function () {
           state.resultsTab = 'findings';
           state.indicatorFilter = card.dataset.slug;
           state.findingsPage = 1;
           refreshFindings().then(render);
           scrollToTop();
         };
+        card.onclick = open;
+        card.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
       });
       qa('.open-source').forEach(function (row) {
         var open = function () { openReport(+row.dataset.docId); };
@@ -1831,7 +1906,14 @@ function bindEvents() {
       qa('.indicator-chip').forEach(function (btn) { btn.onclick = function () { state.indicatorFilter = btn.dataset.value; state.findingsPage = 1; refreshFindings().then(render); }; });
       qa('.review-chip').forEach(function (btn) { btn.onclick = function () { state.reviewFilter = btn.dataset.value; state.findingsPage = 1; refreshFindings().then(render); }; });
       qa('.sort-chip').forEach(function (btn) { btn.onclick = function () { state.findingsSort = btn.dataset.value; state.findingsPage = 1; loadFindings().then(render); }; });
-      qa('.finding-row').forEach(function (tr) { tr.onclick = function () { openFromTable(+tr.dataset.id); }; });
+      qa('.finding-row').forEach(function (tr) {
+        var open = function () { openFromTable(+tr.dataset.id); };
+        tr.onclick = open;
+        tr.onkeydown = function (e) {
+          if (e.target !== tr) return; // let the row-select checkbox handle its own Space
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+        };
+      });
       qa('.review-report-btn').forEach(function (btn) {
         btn.onclick = function (e) { e.stopPropagation(); openReport(+btn.dataset.docId); };
       });
@@ -1988,11 +2070,18 @@ function applyAutoTriage() {
 // mouse. Bound once on document (not per-render, unlike the innerHTML-scoped
 // listeners above) so it survives every re-render without stacking duplicates.
 function handleGlobalKeydown(e) {
-  if (state.searchCriteriaOpen && e.key === 'Escape') {
-    e.preventDefault();
-    state.searchCriteriaOpen = false;
-    render();
-    return;
+  if (state.searchCriteriaOpen) {
+    if (e.key === 'Escape') { e.preventDefault(); closeSearchCriteria(); return; }
+    if (e.key === 'Tab') {
+      var modal = document.querySelector('.modal');
+      var focusable = modal ? modal.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') : [];
+      if (focusable.length) {
+        var first = focusable[0], last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+    }
+    return; // swallow every other key while the modal has focus
   }
   if (state.view !== 'report') return;
   var tag = (e.target && e.target.tagName || '').toLowerCase();
