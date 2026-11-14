@@ -16,5 +16,7 @@ __pycache__/
 /web-projects/
 /scratch-project/
 
-# local-model test runs (see start-local.ps1) -- same research-data rationale as web-projects
-/web-projects-local/
+# any other projects dir you point --projects-dir at should live outside the repo, or be added here
+
+# transfer packages built for moving the app to another machine
+/dist/

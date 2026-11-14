@@ -66,10 +66,16 @@ own API keys -- so nothing here depends on anything from another machine.
 
 **1. Get the code**
 
+Either clone the repository or unzip a copy of the project folder, then `cd` into it:
+
 ```
-git clone https://github.com/matthewusmith/Triage.git
+git clone <repository-url> Triage    # or unzip Triage.zip
 cd Triage
 ```
+
+If you're moving Triage onto a network where an older copy is already set up with its
+own integrations (an internal LLM gateway, search API, database, proxy settings),
+don't overwrite that copy -- follow `MIGRATION_PROMPT.md` instead.
 
 **2. Create the virtual environment and install dependencies**
 
@@ -162,9 +168,10 @@ your API key to that project's `.env`, then run:
 python -m triage run --project /path/to/my-project
 ```
 
-This ingests, triages, extracts, and verifies in one go. Or run the stages one at a
-time: `ingest`, `relevance`, `extract`, `verify` (each takes `--project`, and
-`--limit N` / `--force` to reprocess).
+This ingests, triages, extracts, verifies, and writes the per-indicator summaries in one
+go. Or run the stages one at a time: `ingest`, `relevance`, `extract`, `verify`,
+`summarize` (each takes `--project`; `--force` reprocesses, and the per-document stages
+also take `--limit N`).
 
 ### Finding reports via Tavily search (optional)
 
@@ -322,41 +329,19 @@ project's own reports, with clickable `[filename]` citations back to the source 
 a separate conversation from the pipeline's own extraction/verification calls and isn't checked
 the same two ways a finding is -- treat it as a research aid, not a finding.
 
-## Trying it against a local model (no API spend)
+## Pointing at a different model endpoint
 
-Triage talks to Anthropic's Messages API, and LM Studio's local server speaks the same
-protocol, so a local model can stand in for Claude with no code changes -- useful for
-testing without paying per call. Results will differ from Claude's -- a smaller
-local model may extract less, or judge "does this overreach?" differently -- so treat
-this as a way to exercise the tool, and re-check findings before trusting them.
+Triage talks to Anthropic's Messages API through the Anthropic SDK, which reads
+`ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` itself -- so any Anthropic-compatible server
+(a corporate gateway or proxy, or a local model server) can stand in with no code
+changes. `TRIAGE_MODEL` and `TRIAGE_MAX_CONCURRENCY` override the model name and
+concurrency from `project.yaml`; see `.env.example`. Each finding's `model_version`
+records which model produced it, and if a server rejects a prompt as too long for its
+loaded context window, the error says so instead of retrying.
 
-1. In LM Studio, download a model with tool-use support and start the server (Developer
-   tab > Start Server, or `lms server start`).
-2. Load it with a **large context window**. LM Studio loads models on demand with a small
-   default (often 8,192 tokens), and a news article plus Triage's prompt can exceed that;
-   the request then fails with "exceeds the available context size". Load it yourself:
-   `lms load google/gemma-4-12b-qat -c 32768 --parallel 4 --ttl 86400`
-   (`--parallel` = how many requests it can run at once; `--ttl` keeps it from unloading
-   after an idle hour -- LM Studio would then load it again on demand, typically with its
-   default context, unless you've changed that default in the model's settings).
-3. Run `.\start-local.ps1` (add `-CheckOnly` to just verify the setup). It sets
-   `ANTHROPIC_BASE_URL`, `TRIAGE_MODEL` and `TRIAGE_MAX_CONCURRENCY` for that one process,
-   checks the server, model and context length first, and keeps results in
-   `./web-projects-local` so they never mix with Claude-produced findings. Each finding's
-   `model_version` records which model produced it.
-
-By hand (e.g. the CLI): set those variables in your shell -- see `.env.example` -- and run
-commands as usual. The search step still calls Tavily, which is billed separately from
-Anthropic.
-
-## Running the notebook (no command line needed)
-
-If you're not comfortable with the command line, open `notebooks/phase1_walkthrough.ipynb`
-in Jupyter Lab instead -- it walks through the same steps interactively:
-
-```
-./.venv/Scripts/python.exe -m jupyter lab
-```
+Results from a different (especially smaller) model will differ -- it may extract less,
+or judge "does this overreach?" differently -- so re-check findings before trusting them.
+Keep such runs in a separate `--projects-dir` so they don't mix with your normal results.
 
 ## Running the tests
 
