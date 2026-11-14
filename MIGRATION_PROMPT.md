@@ -78,7 +78,8 @@ Commits in NEW's history, oldest first:
 | `78a1568` | Ad-hoc report Q&A chat, new-machine setup docs |
 | `6990ff3` (merged as `cad6397`) | Report-first review, Screening tab, local-model support, accuracy scoring |
 | `fa55a18` (merged as `70e65af`) | Harden results/report UI, document Chat |
-| (newer commits on branch `port-to-org`) | Report coverage, event dating, report summaries, UI and store updates, port cleanup |
+| `70eff06` | Coverage check, event dating, indicator reports, UI and store updates |
+| `30910df` and later on branch `port-to-org` | Port cleanup, docs, this prompt |
 
 If nothing matches closely, say so and do a full manual read of OLD instead. Don't
 assume.
@@ -110,6 +111,9 @@ outside `triage/`.
   authentication, reverse proxy config, and logging destinations.
 - **Data on disk:** where OLD's project folders and `triage.db` files live, and roughly
   how many there are.
+- **Version control and CI:** OLD's git remote (`git -C OLD remote -v`), branch, and any
+  CI or pipeline files. MERGED starts as a plain copy of NEW with no `.git`, so ask Matt
+  how MERGED should be versioned, for example as a new commit on OLD's repo or branch.
 
 ### Deliverable, then STOP
 
@@ -143,9 +147,9 @@ not a substitute.
 - **Callers (more than in OLD):** `triage/pipeline/relevance.py`, `extraction.py`,
   `verification.py`, `summarization.py`, **`dating.py` (new)** and **`reports.py`
   (new)** call `request_with_retries`. `triage/webapp/app.py` calls
-  `request_chat_reply`. `get_client()` is called from `triage/cli.py` and
-  `triage/webapp/jobs.py`. If OLD changed these function signatures, every one of these
-  callers is affected.
+  `request_chat_reply`. `get_client()` is called from `triage/cli.py`,
+  `triage/webapp/jobs.py` and `triage/webapp/app.py` (the Chat endpoint). If OLD changed
+  these function signatures, every one of these callers is affected.
 - **`triage/llm/prompts.py` uses Anthropic-specific shapes.** It has **six** tool
   builders (`build_relevance_tool`, `build_extraction_tool`,
   `build_verification_tool`, `build_dating_tool`, `build_report_tool`,
@@ -172,10 +176,12 @@ not a substitute.
 calls Tavily, through `urllib`. It reads `TAVILY_API_KEY`.
 - Other modules import these names from it, so keep them all exported with the same
   signatures. If OLD renamed the module, add aliases rather than editing callers:
-  - `search_entity_into_reports`, `resolve_date_params`, `DEFAULT_MAX_RESULTS` and
-    `TavilySearchError`, used by `triage/cli.py` and `triage/webapp/jobs.py`
-  - `parse_report_header`, used by `triage/webapp/app.py` and **`triage/report_info.py`
-    (new)**
+  - `triage/cli.py`: `DEFAULT_MAX_RESULTS`, `TavilySearchError`, `resolve_date_params`,
+    `search_entity_into_reports`
+  - `triage/webapp/jobs.py`: `TavilySearchError`, `search_entity_into_reports`
+  - `triage/webapp/app.py`: `DEFAULT_MAX_RESULTS`, `TavilySearchError`,
+    `parse_report_header`, `resolve_date_params`
+  - **`triage/report_info.py` (new)**: `parse_report_header`
 - Each search result becomes a `.txt` file in the project's `reports/` folder with a
   small header (URL, title, published date) that `parse_report_header` reads back. The
   web app now shows that header in several places, so keep the format the same, or
@@ -203,9 +209,18 @@ rewrites each project's `project.yaml` on every search, so a model name the org
 gateway needs must be in `projects.py` (or set through `TRIAGE_MODEL`), not only in an
 existing `project.yaml`.
 
-**Tests:** `pytest` runs fully offline against `tests/fake_anthropic.py`, through the
-fixture in `tests/conftest.py`. The baseline is **232 passed**. Search tests are in
-`tests/test_tavily_search.py`.
+**Tests:** `pytest` runs fully offline. The baseline on the source machine is **232
+passed**.
+- Tests import `FakeClient` (and `fake_rate_limit_error`/`fake_server_error`) directly
+  from `tests/fake_anthropic.py` and pass it in as the client. `tests/conftest.py` only
+  isolates environment variables.
+- Several tests assert Anthropic-shaped behavior (`tests/test_client_retries.py`,
+  `tests/test_concurrency.py`, the pipeline tests, and `tests/test_indicator_report.py`,
+  which is new). If OLD switched SDKs, these need the same adaptation OLD gave its own
+  tests, so the count may change. Explain any difference from 232.
+- If OLD has its own test double (for example a fake OpenAI client), list it in the
+  inventory and reuse it rather than writing a new one.
+- Search tests are in `tests/test_tavily_search.py`.
 
 **Removed from NEW on purpose (don't restore from OLD unless it was an org hookup):**
 `start-local.ps1` (LM Studio launcher), `notebooks/`, `design/`, `.impeccable/`, and
@@ -213,9 +228,13 @@ fixture in `tests/conftest.py`. The baseline is **232 passed**. Search tests are
 
 ## Phase 2 -- Build MERGED (after Matt confirms the inventory)
 
-1. Copy NEW to `MERGED`. Create its `.venv` the way OLD installs packages (OLD's pip
-   index or proxy, if any). Run `pytest` and confirm 232 passed *before* any change. If
-   it doesn't pass, stop and report.
+1. Copy NEW to `MERGED`, leaving out `_history/`.
+   Create its `.venv` the way OLD installs packages (OLD's pip index or
+   proxy, if any). Run `pytest` before changing anything, and expect 232 passed.
+   - If it fails because of the environment (for example, the `anthropic` package isn't
+     available from the org index), don't stop. Record which tests fail and why, port the
+     LLM client first, then continue. 232 is the baseline from the source machine.
+   - If it fails for any other reason, stop and report.
 2. Re-apply each confirmed hookup, one at a time, into NEW's version of the file the
    inventory pointed to. After each LLM or search change, update the matching offline
    test fakes (`tests/fake_anthropic.py`, `tests/test_tavily_search.py`) so tests still
@@ -243,8 +262,13 @@ fixture in `tests/conftest.py`. The baseline is **232 passed**. Search tests are
 4. **Existing data:** copy one or two of OLD's real project folders into a scratch
    location, start MERGED's web app against them
    (`python -m triage webapp --projects-dir <scratch> --port <free port>`), and confirm
-   they open, migrate, and show their findings. Only then point MERGED at the real
-   project folders. The backups from the ground rules must already exist.
+   they open, migrate, and show their findings.
+   - Don't point MERGED at project folders that are still inside OLD, or that OLD is
+     still serving. Opening them migrates their databases, which would change OLD's
+     data while OLD is supposed to be untouched.
+   - At cutover, either copy the real project folders out to MERGED's projects
+     directory, or migrate them in place after OLD is stopped and the backups exist.
+     Ask Matt which.
 5. Report back:
    - the final hookup table with a "verified how" column
    - test counts

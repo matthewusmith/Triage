@@ -23,6 +23,12 @@ in Excel or Google Sheets.
 3. **Verification** -- a second check specifically asks "does this assessment actually
    follow from this quote, or does it overreach?" This catches a real quote paired with
    a conclusion that goes further than the text supports.
+4. **Summaries** -- a short roll-up per indicator of what its findings say. In the web
+   app you can also ask for a fuller, sourced **indicator report** (see "Indicator
+   reports" below).
+
+Extraction also records when each finding's event took place (`event_date`), which is
+not the same as the article's publish date, so findings can be placed on a timeline.
 
 Every finding stays visible with its checks attached -- nothing is silently dropped,
 so you can decide for yourself how much to trust each one.
@@ -322,6 +328,22 @@ reasoning is kept and the report is labelled "Included by you". A report the mod
 against an earlier version of your indicators is flagged, since editing indicators does not
 re-judge reports already screened.
 
+**Indicator reports.** On the Overview, "Write the report" asks the model for a structured,
+sourced report on one indicator. It reads every finding you haven't dismissed and returns a
+bottom line, themed claims, conflicts, gaps and a timeline, and every claim cites the findings
+behind it. A citation of a finding the model wasn't shown is rejected. The quotes, outlets,
+dates and verdicts are looked up from the findings themselves, not copied from the model's
+output. Each claim's confidence is capped by the strength of the evidence it cites, and that
+cap is recomputed whenever the report is shown. So confirming findings raises a claim's
+confidence without a new model call. A report goes stale when the findings under it change;
+click "Regenerate" to rewrite it.
+
+**Coverage check.** At the bottom of the Overview, Triage checks whether the reports that
+*didn't* produce findings were fairly left out. It warns when the keyword pre-filter skipped
+most reports because the press spells the entity differently, and when the model judged a
+report not relevant even though the report names the entity many times. It also lists
+reports that haven't been judged yet or have no readable text.
+
 **Chat: ad-hoc questions over the retrieved reports.** The Chat tab lets you ask a free-form
 question about everything Triage retrieved for that entity -- things that don't map onto one of
 your defined indicators, so they'd never show up as a finding. Answers are grounded only in the
@@ -380,6 +402,11 @@ once after setup or after changing the prompts:
   always listed on the Screening tab.) Calls within a stage run
   concurrently (8 at a time by default; set `model.max_concurrency` in `project.yaml`,
   or `--max-concurrency` on the CLI, and lower it if you hit rate limits).
+- On top of that: one summary call per indicator whose set of findings changed since its
+  last summary, and one call each time you click
+  "Write the report"/"Regenerate" for an indicator report. Findings extracted by an older
+  version without an event date get one dating call per report, once. New findings already
+  carry their date, so that pass does nothing for them.
 - Reruns skip documents already processed at each stage, so an interrupted run (or
   Ctrl-C) can just be restarted -- use `--force` to reprocess everything instead.
 - In the web app, the default review-before-continuing pause (see "Review before

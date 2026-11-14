@@ -107,11 +107,20 @@ scripting or non-web use -- there, running stages one at a time (`ingest`,
   recall or relevance-triage accuracy, since analysts only ever see what was
   surfaced -- that needs a hand-labeled sample of documents, which doesn't exist yet
   and is a known, intentional gap for now.
+- Sourced indicator reports, written on demand: a bottom line, themed claims, conflicts,
+  gaps and a timeline, where every claim cites finding ids. Citations of findings the model
+  wasn't shown are rejected. Each claim's displayed confidence is the lower of the model's own
+  rating and a ceiling computed from the cited evidence, recomputed at read time. Findings
+  carry an `event_date` (when the event happened, not when it was published). Findings
+  extracted before that field existed are dated by a one-off backfill pass.
+- A coverage check on the Overview flags excluded reports that look like unfair exclusions.
+  Examples are pre-filter skips caused by a different spelling of the entity, and "not
+  relevant" verdicts on reports that name the entity many times.
 
 ## Evidence on Hand
 
-Real end-to-end runs exist against the Sinaloa Cartel (both a CLI scratch project and
-a web-app project directory) -- genuine Tavily search results and Anthropic-graded
+Real end-to-end runs exist against the Sinaloa Cartel and other groups (web-app project
+directories on the development machine, not shipped with the code) -- genuine Tavily search results and Anthropic-graded
 findings, including real examples of `overstated` verdicts the pipeline correctly
 flagged (e.g. a quote hedged with "believed to be" whose extracted assessment stated
 it as settled fact). No fabricated testimonials, benchmarks, or customer references
