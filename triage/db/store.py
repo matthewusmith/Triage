@@ -66,6 +66,10 @@ CREATE TABLE IF NOT EXISTS datapoints (
     indicator_name TEXT NOT NULL,
     assessment TEXT NOT NULL,
     evidence_quote TEXT NOT NULL,
+    -- When the described event happened (YYYY / YYYY-MM / YYYY-MM-DD). NULL = never
+    -- dated (a finding extracted before this column existed -- see
+    -- triage.pipeline.dating); '' = dated, and the report doesn't say.
+    event_date TEXT,
     grounding_status TEXT NOT NULL,
     grounding_score REAL,
     verification_status TEXT NOT NULL DEFAULT 'pending',
@@ -108,6 +112,19 @@ CREATE TABLE IF NOT EXISTS indicator_summaries (
     indicator_name TEXT NOT NULL,
     summary TEXT NOT NULL,
     datapoint_ids_hash TEXT NOT NULL,
+    generated_at TEXT NOT NULL,
+    PRIMARY KEY (entity_name, indicator_name)
+);
+
+-- The sourced roll-up report per (entity, indicator): the model's claims as JSON, each
+-- citing datapoint ids. datapoint_hash fingerprints the evidence it was written from
+-- (see triage.pipeline.reports.evidence_hash), so the UI can say when it has gone stale.
+CREATE TABLE IF NOT EXISTS indicator_reports (
+    entity_name TEXT NOT NULL,
+    indicator_name TEXT NOT NULL,
+    report_json TEXT NOT NULL,
+    datapoint_hash TEXT NOT NULL,
+    model_version TEXT NOT NULL,
     generated_at TEXT NOT NULL,
     PRIMARY KEY (entity_name, indicator_name)
 );
@@ -181,6 +198,7 @@ class TriageStore:
         self._add_column_if_missing("analyst_review", "source", "TEXT NOT NULL DEFAULT 'human'")
         self._add_column_if_missing("relevance_verdicts", "prior_source", "TEXT")
         self._add_column_if_missing("relevance_verdicts", "overridden_at", "TEXT")
+        self._add_column_if_missing("datapoints", "event_date", "TEXT")
 
     def _add_column_if_missing(self, table: str, column: str, definition: str) -> None:
         if not self.conn.execute(
@@ -278,6 +296,26 @@ class TriageStore:
         """
         rows = self.conn.execute(query).fetchall()
         return rows[:limit] if limit else rows
+
+    def documents_needing_dating(self, limit: int | None = None) -> list[sqlite3.Row]:
+        query = """
+            SELECT DISTINCT d.* FROM documents d
+            JOIN datapoints dp ON dp.document_id = d.id
+            WHERE dp.event_date IS NULL
+            ORDER BY d.filename
+        """
+        rows = self.conn.execute(query).fetchall()
+        return rows[:limit] if limit else rows
+
+    def update_event_date(self, datapoint_id: int, event_date: str) -> None:
+        self.conn.execute("UPDATE datapoints SET event_date = ? WHERE id = ?", (event_date, datapoint_id))
+        self.conn.commit()
+
+    def count_undated_datapoints(self, entity: str, indicator: str) -> int:
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM datapoints WHERE entity_name = ? AND indicator_name = ? AND event_date IS NULL",
+            (entity, indicator),
+        ).fetchone()[0]
 
     # --- relevance ---------------------------------------------------------------
 
@@ -425,13 +463,13 @@ class TriageStore:
         for dp in datapoints:
             cur = self.conn.execute(
                 """INSERT INTO datapoints
-                   (document_id, entity_name, indicator_name, assessment, evidence_quote,
+                   (document_id, entity_name, indicator_name, assessment, evidence_quote, event_date,
                     grounding_status, grounding_score, verification_status, verification_note,
                     model_version, project_config_hash, extracted_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     document_id, dp.entity_name, dp.indicator_name, dp.assessment, dp.evidence_quote,
-                    dp.grounding_status.value, None, dp.verification_status.value, dp.verification_note,
+                    dp.event_date, dp.grounding_status.value, None, dp.verification_status.value, dp.verification_note,
                     model_version, project_config_hash, _now(),
                 ),
             )
@@ -651,13 +689,16 @@ class TriageStore:
         """
         return self.conn.execute(query, params).fetchone()[0]
 
-    def set_review(self, datapoint_id: int, status: str, note: str, *, source: str = "human") -> None:
+    def set_review(self, datapoint_id: int, status: str, note: str | None, *, source: str = "human") -> None:
+        """note=None records the decision and leaves any note the analyst already wrote on the
+        finding exactly as it was -- deciding a whole group at once must not wipe the notes
+        on its individual findings."""
         self.conn.execute(
             """INSERT INTO analyst_review (datapoint_id, status, note, source, updated_at)
-               VALUES (?, ?, ?, ?, ?)
+               VALUES (?, ?, COALESCE(?, ''), ?, ?)
                ON CONFLICT(datapoint_id) DO UPDATE SET status=excluded.status,
-                   note=excluded.note, source=excluded.source, updated_at=excluded.updated_at""",
-            (datapoint_id, status, note, source, _now()),
+                   note=COALESCE(?, analyst_review.note), source=excluded.source, updated_at=excluded.updated_at""",
+            (datapoint_id, status, note, source, _now(), note),
         )
         self.conn.commit()
 
@@ -739,6 +780,26 @@ class TriageStore:
                ON CONFLICT(entity_name, indicator_name) DO UPDATE SET summary=excluded.summary,
                    datapoint_ids_hash=excluded.datapoint_ids_hash, generated_at=excluded.generated_at""",
             (entity, indicator, summary, ids_hash, _now()),
+        )
+        self.conn.commit()
+
+    def get_indicator_report(self, entity: str, indicator: str) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT * FROM indicator_reports WHERE entity_name = ? AND indicator_name = ?",
+            (entity, indicator),
+        ).fetchone()
+
+    def set_indicator_report(
+        self, entity: str, indicator: str, report_json: str, datapoint_hash: str, model_version: str
+    ) -> None:
+        self.conn.execute(
+            """INSERT INTO indicator_reports
+                   (entity_name, indicator_name, report_json, datapoint_hash, model_version, generated_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(entity_name, indicator_name) DO UPDATE SET report_json=excluded.report_json,
+                   datapoint_hash=excluded.datapoint_hash, model_version=excluded.model_version,
+                   generated_at=excluded.generated_at""",
+            (entity, indicator, report_json, datapoint_hash, model_version, _now()),
         )
         self.conn.commit()
 

@@ -84,12 +84,12 @@ def client(tmp_path, monkeypatch):
         yield c
 
 
-def _wait_for_job(client, job_id, timeout=5.0):
+def _wait_for_job(client, job_id, timeout=5.0, statuses=("done", "error")):
     deadline = time.time() + timeout
     while time.time() < deadline:
         resp = client.get(f"/api/jobs/{job_id}")
         job = resp.get_json()
-        if job["status"] in ("done", "error"):
+        if job["status"] in statuses:
             return job
         time.sleep(0.05)
     raise AssertionError("job did not finish in time")
@@ -101,6 +101,9 @@ def _submit_search(client, **overrides):
         "aliases": [],
         "indicators": [{"name": "Financial health", "description": "Evidence of funding."}],
         "timeframe": {"time_range": "month"},
+        # Most existing tests want the pipeline to run straight through, same as before
+        # this option existed -- tests of the review gate itself override it back on.
+        "review_before_continue": False,
     }
     body.update(overrides)
     return client.post("/api/search", json=body)
@@ -135,6 +138,7 @@ def test_full_search_to_export_flow(client, tmp_path):
     assert card["name"] == "Financial health"
     assert card["description"] == "Evidence of funding."
     assert "funding partnership" in card["summary"]
+    assert card["grounded"] == 1
     assert overview["run_count"] == 1
     assert overview["last_run"]["time_range"] == "month"
     assert overview["last_run"]["start_date"] is None
@@ -173,6 +177,80 @@ def test_full_search_to_export_flow(client, tmp_path):
     # Download-only: no persistent copy left in the project's exports/ folder.
     exports_dir = tmp_path / "web-projects" / slug / "exports"
     assert list(exports_dir.iterdir()) == []
+
+
+# --- Review gate: pausing after relevance, before extraction, for the analyst's OK -----------
+
+def test_review_before_continue_pauses_after_relevance_before_extraction(client):
+    resp = _submit_search(client, review_before_continue=True)
+    data = resp.get_json()
+    job = _wait_for_job(client, data["job_id"], statuses=("awaiting_review", "done", "error"))
+    assert job["status"] == "awaiting_review", job
+
+    slug = data["project"]
+    # Relevance ran (the report already has a verdict, below) but extraction hasn't --
+    # no findings exist yet, which is exactly the point: nothing costlier than the
+    # relevance call has run without the analyst signing off first.
+    assert client.get(f"/api/projects/{slug}/findings").get_json()["findings"] == []
+    screening = client.get(f"/api/projects/{slug}/screening").get_json()
+    assert screening["funnel"]["total"] == 1
+    assert screening["funnel"]["no_findings"] == 1  # judged relevant, not yet extracted
+
+
+def test_review_before_continue_defaults_true_when_omitted(client):
+    resp = client.post("/api/search", json={
+        "group": "Test Group", "aliases": [],
+        "indicators": [{"name": "Financial health", "description": "Evidence of funding."}],
+        "timeframe": {"time_range": "month"},
+    })
+    data = resp.get_json()
+    job = _wait_for_job(client, data["job_id"], statuses=("awaiting_review", "done", "error"))
+    assert job["status"] == "awaiting_review", job
+
+
+def test_continue_resumes_extraction_verification_and_summarization(client):
+    resp = _submit_search(client, review_before_continue=True)
+    data = resp.get_json()
+    _wait_for_job(client, data["job_id"], statuses=("awaiting_review",))
+    slug = data["project"]
+
+    continue_resp = client.post(f"/api/projects/{slug}/continue")
+    assert continue_resp.status_code == 200
+    job = _wait_for_job(client, continue_resp.get_json()["job_id"])
+    assert job["status"] == "done", job
+
+    findings = client.get(f"/api/projects/{slug}/findings").get_json()["findings"]
+    assert len(findings) == 1
+    assert findings[0]["verification_status"] == "supported"
+    overview = client.get(f"/api/projects/{slug}/overview").get_json()
+    assert "funding partnership" in overview["indicators"][0]["summary"]
+
+
+def test_continue_is_refused_while_another_run_is_in_progress(client, monkeypatch):
+    resp = _submit_search(client, review_before_continue=True)
+    data = resp.get_json()
+    _wait_for_job(client, data["job_id"], statuses=("awaiting_review",))
+    slug = data["project"]
+
+    monkeypatch.setattr(jobs, "active_job_id", lambda project_dir: "busy-job")
+    resp = client.post(f"/api/projects/{slug}/continue")
+    assert resp.status_code == 409 and resp.get_json()["job_id"] == "busy-job"
+
+
+def test_screening_recheck_is_allowed_while_awaiting_review(client, tmp_path):
+    # Pausing after relevance frees the project's job slot right away -- the analyst
+    # should be able to act on a screening row (ask the model / include) without
+    # "already running", the same way they could from the retrospective Screening tab.
+    # (Report A is still pending extraction at this point too, since it was never
+    # reached before the pause -- what the recheck's background job then does with
+    # that is exercised elsewhere; this test only cares that it isn't refused.)
+    slug, ids = _seed_screening(client, tmp_path, review_before_continue=True)
+
+    resp = client.post(
+        f"/api/projects/{slug}/screening/recheck", json={"action": "ask_model", "document_ids": [ids["c"]]}
+    )
+    assert resp.status_code == 200  # not refused as "already running" while paused
+    _wait_for_job(client, resp.get_json()["job_id"], statuses=("done", "error"))
 
 
 def test_findings_response_includes_pagination_metadata(client):
@@ -223,6 +301,47 @@ def test_findings_can_be_scoped_to_one_document(client, tmp_path):
     assert all(f["document_id"] == document_id for f in scoped)
 
     assert client.get(f"/api/projects/{slug}/findings?document_id=999999").get_json()["findings"] == []
+
+
+def test_overview_card_reports_grounding_breakdown(client, tmp_path):
+    """grounded on an Overview indicator card is confirmed+fuzzy_match, independent of
+    verification_status or review state -- a pipeline-side signal (see DESIGN.md's Two
+    Ledgers Rule), available even before anything's been reviewed."""
+    resp = _submit_search(client)
+    slug = resp.get_json()["project"]
+    _wait_for_job(client, resp.get_json()["job_id"])
+
+    document_id = client.get(f"/api/projects/{slug}/findings").get_json()["findings"][0]["document_id"]
+
+    with TriageStore(tmp_path / "web-projects" / slug / "triage.db") as store:
+        store.insert_datapoints(
+            document_id,
+            [
+                Datapoint(
+                    entity_name="Test Group", indicator_name="financial_health",
+                    assessment="Confirmed finding.", evidence_quote="secured a major new funding partnership",
+                    grounding_status=GroundingStatus.CONFIRMED, verification_status=VerificationStatus.SUPPORTED,
+                ),
+                Datapoint(
+                    entity_name="Test Group", indicator_name="financial_health",
+                    assessment="Fuzzy-matched finding.", evidence_quote="secured a new funding partnership",
+                    grounding_status=GroundingStatus.FUZZY_MATCH, verification_status=VerificationStatus.SUPPORTED,
+                ),
+                Datapoint(
+                    entity_name="Test Group", indicator_name="financial_health",
+                    assessment="Hallucinated finding.", evidence_quote="something never said in this article",
+                    grounding_status=GroundingStatus.NOT_FOUND, verification_status=VerificationStatus.PENDING,
+                ),
+            ],
+            model_version="test", project_config_hash="test",
+        )
+
+    card = next(
+        c for c in client.get(f"/api/projects/{slug}/overview").get_json()["indicators"]
+        if c["slug"] == "financial_health"
+    )
+    assert card["count"] == 3
+    assert card["grounded"] == 2
 
     doc = client.get(f"/api/projects/{slug}/documents/{document_id}").get_json()
     assert doc["id"] == document_id
@@ -541,6 +660,97 @@ def test_finished_jobs_are_pruned_after_their_ttl(tmp_path):
         jobs._finish(new_dir, new_id)
 
 
+def test_two_different_projects_can_run_jobs_concurrently(client, monkeypatch, tmp_path):
+    """The web app's per-project status display (state.jobsBySlug) depends on the
+    backend actually allowing two different projects' jobs to run at the same time --
+    jobs.active_job_id only refuses a second run for the SAME project (see
+    test_second_run_on_a_busy_project_is_refused_until_the_first_finishes). This proves
+    that server-side contract directly: both run genuinely concurrently, and each
+    project dir's active_job_id reflects only its own job throughout."""
+    started_a, release_a = threading.Event(), threading.Event()
+    started_b, release_b = threading.Event(), threading.Event()
+
+    def blocking_create_a(**kwargs):
+        started_a.set()
+        release_a.wait(timeout=10)
+        raise RuntimeError("released a")
+
+    def blocking_create_b(**kwargs):
+        started_b.set()
+        release_b.wait(timeout=10)
+        raise RuntimeError("released b")
+
+    blocker_a = SimpleNamespace(messages=SimpleNamespace(create=blocking_create_a))
+    blocker_b = SimpleNamespace(messages=SimpleNamespace(create=blocking_create_b))
+    # Which project's background thread calls get_client() first isn't deterministic,
+    # so which blocker lands on which project doesn't matter -- only that both threads
+    # end up blocked on their own event before either is released.
+    clients = [blocker_a, blocker_b]
+    monkeypatch.setattr(jobs, "get_client", lambda: clients.pop(0))
+
+    first = _submit_search(client, group="Concurrent Group A")
+    assert first.status_code == 200
+    first_data = first.get_json()
+    assert started_a.wait(timeout=5), "first project's job never reached its LLM call"
+
+    second = _submit_search(client, group="Concurrent Group B")
+    assert second.status_code == 200
+    second_data = second.get_json()
+    assert started_b.wait(timeout=5), "second project's job never reached its LLM call"
+
+    assert first_data["job_id"] != second_data["job_id"]
+    assert first_data["project"] != second_data["project"]
+
+    dir_a = tmp_path / "web-projects" / first_data["project"]
+    dir_b = tmp_path / "web-projects" / second_data["project"]
+    # Both genuinely running at once -- neither refused the other -- and each project
+    # dir reflects only its own job, never the other's.
+    assert jobs.active_job_id(dir_a) == first_data["job_id"]
+    assert jobs.active_job_id(dir_b) == second_data["job_id"]
+
+    release_a.set()
+    release_b.set()
+    job_a = _wait_for_job(client, first_data["job_id"])
+    job_b = _wait_for_job(client, second_data["job_id"])
+    assert job_a["status"] == "error"
+    assert job_b["status"] == "error"
+    assert jobs.active_job_id(dir_a) is None
+    assert jobs.active_job_id(dir_b) is None
+
+
+def test_projects_list_reports_running_state_while_a_job_is_in_flight(client, monkeypatch):
+    """/api/projects' running/running_job_id fields are what lets the sidebar show a
+    sign of life for an entity the analyst isn't currently viewing (see
+    attachToExternalJob in app.js) -- and flip back once the job ends."""
+    started, release = threading.Event(), threading.Event()
+
+    def blocking_create(**kwargs):
+        started.set()
+        release.wait(timeout=10)
+        raise RuntimeError("released")
+
+    blocker = SimpleNamespace(messages=SimpleNamespace(create=blocking_create))
+    monkeypatch.setattr(jobs, "get_client", lambda: blocker)
+
+    resp = _submit_search(client)
+    data = resp.get_json()
+    assert started.wait(timeout=5), "job never reached its LLM call"
+
+    try:
+        projects = client.get("/api/projects").get_json()["projects"]
+        entry = next(p for p in projects if p["slug"] == data["project"])
+        assert entry["running"] is True
+        assert entry["running_job_id"] == data["job_id"]
+    finally:
+        release.set()
+
+    _wait_for_job(client, data["job_id"])
+    projects = client.get("/api/projects").get_json()["projects"]
+    entry = next(p for p in projects if p["slug"] == data["project"])
+    assert entry["running"] is False
+    assert entry["running_job_id"] is None
+
+
 # --- review by report: queue endpoint, per-report info, Overview progress ---------------------
 
 
@@ -675,18 +885,25 @@ NOT_RELEVANT_TEXT = "Source: https://blog.example/x\nTitle: Passing Mention\n\nO
 SKIPPED_TEXT = "Source: https://news.example/y\nTitle: Skipped Story\n\nThe group's treasurer was replaced after an audit found irregularities in the accounts."
 
 
-def _seed_screening(client, tmp_path):
+def _seed_screening(client, tmp_path, review_before_continue=False):
     """After the fake search (report A: used, 1 finding), adds: B judged not relevant by the
     model, C skipped by the keyword pre-filter (recorded as such), D unreadable (empty).
-    Returns (slug, ids) where ids maps a short name to a document id."""
+    Returns (slug, ids) where ids maps a short name to a document id.
+
+    review_before_continue=True stops the initial search job at 'awaiting_review'
+    (before A's finding is extracted) instead of running it through to 'done' -- for
+    tests of screening actions taken during that pause."""
     from triage.config import load_project_config
     from triage.entity_scan import scan_for_entities
     from triage.ingestion.loader import load_reports
     from triage.schema import RelevanceResult
 
-    resp = _submit_search(client)
+    resp = _submit_search(client, review_before_continue=review_before_continue)
     slug = resp.get_json()["project"]
-    _wait_for_job(client, resp.get_json()["job_id"])
+    _wait_for_job(
+        client, resp.get_json()["job_id"],
+        statuses=("awaiting_review",) if review_before_continue else ("done", "error"),
+    )
     project = tmp_path / "web-projects" / slug
     (project / "reports" / "b-notrel.txt").write_text(NOT_RELEVANT_TEXT, encoding="utf-8")
     (project / "reports" / "c-skipped.txt").write_text(SKIPPED_TEXT, encoding="utf-8")

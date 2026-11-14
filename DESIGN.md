@@ -233,8 +233,8 @@ a count, a filename) is sans. Neither font stands in for the other.
 
 A persistent `260px` Sidebar occupies the far left edge on every screen (search,
 results, report reader) — see Navigation below. To its right, a single-column page
-(`max-width: 1180px`, centered within the remaining width) for results and report
-screens; the search form narrows further to `720px` since it's one column of form
+(`max-width: 1760px` for the results screens, whose Overview dashboard and Findings
+split view use the width; `1180px` for other pages; centered within the remaining width); the search form narrows further to `720px` since it's one column of form
 fields. Page padding is `40px` horizontal on desktop, dropping to `24px 16px` under
 `720px` width, where the findings table collapses from a table to stacked blocks,
 the report's two-column grid (`1fr` reading column + `320px` margin note) collapses
@@ -243,6 +243,20 @@ off-canvas drawer (see Elevation & Depth) opened via a topbar menu icon-button �
 explicit, accepted consequence of the Topbar now spanning the main-content column
 rather than the full window edge-to-edge on desktop, since the Sidebar occupies the
 far-left edge instead.
+
+The review gate (the pause after relevance triage, before extraction, where the
+analyst confirms what the model judged relevant) uses a second, distinct two-column
+pattern from the report reader's: a `380px 1fr` grid (`24px` gap) of report list and
+reading pane, both `position: sticky; top: 24px` **and** height-capped at
+`calc(100vh - 48px)` with their own internal scroll, rather than the reader's single
+sticky margin note beside an unbounded-height main column. The difference is
+deliberate — the report reader's reading column is the thing being read, so letting
+it (and the page) scroll naturally is correct; the review gate's reading pane is
+scratch space for skimming one report at a time while stepping through a list, so
+both panels stay pinned in the viewport and only their own contents scroll. Below
+`900px` (not the usual `720px` — this pattern needs more room before stacking reads
+cleanly) it collapses to one column and both panels lose their sticky/height-capped
+behavior, reading top to bottom like the rest of the page.
 
 Spacing is a loose rhythm anchored at a few repeated values rather than a strict
 scale: `6px` for an icon sitting next to its label inside one control, `8px` between
@@ -375,16 +389,30 @@ a pill-shaped card both violate the same rule from opposite directions.
     reading treatment, per the Two Voices Rule.
   - Below `720px` the Sidebar becomes an off-canvas drawer (see Elevation & Depth)
     rather than a permanent column.
-- **Results tabs:** a two-item tab strip (Overview / Findings) directly under the
-  page header, `6px 6px 0 0` radius (rounded top corners only, flush against the
-  content below), active tab filled Ledger Navy with white text, inactive
-  transparent with Faded Ink text.
+- **Results tabs:** a four-item tab strip (Overview / Findings / Screening / Chat)
+  directly under the page header, `6px 6px 0 0` radius (rounded top corners only,
+  flush against the content below), active tab filled Ledger Navy with white text,
+  inactive transparent with Faded Ink text, and a Card Catalog Tan hover wash on an
+  inactive tab.
 
 ### Status Pill
 A small filled-pill label (`4px 10px` padding, `12px/600` text) that always pairs
 color with a text word ("Supported," "Overstated," "Confirmed") — see the Two
 Ledgers Rule for which color family applies. Never rendered as a bare color swatch
 without its label.
+
+### Mention Card
+The Screening tab's "Show details" expansion normally lists per-entity relevance
+reasoning as a table (Entity / Mentioned / Indicators touched / The model's reason)
+— fine at full page width, but a 4-column table in the review gate's `380px` list
+column crams the long reason text into one narrow column against three nearly-empty
+ones. There, the same data renders instead as one small stacked card per entity:
+`8px 10px` padding, `1px` Folder Tan border, `6px` radius, Card White background —
+entity name and a plain (non-color-coded) "Mentioned"/"Not mentioned" chip on one
+line, then indicators touched, then the reason, each its own line at full card
+width. A column-width trigger, not a viewport one, same as the review gate's
+Layout entry above — pick this form whenever the same data needs to render in a
+narrow column, not only inside the review gate specifically.
 
 ## Do's and Don'ts
 

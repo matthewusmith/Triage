@@ -1,3 +1,2 @@
 -r requirements.txt
 pytest
-jupyterlab   # needed to run notebooks/phase1_walkthrough.ipynb (see README's "Running the notebook")

@@ -18,8 +18,10 @@ from triage.db.store import TriageStore
 from triage.ingestion.loader import load_reports
 from triage.ingestion.tavily_search import TavilySearchError, search_entity_into_reports
 from triage.llm.client import get_client
+from triage.pipeline.dating import run_dating_pass
 from triage.pipeline.extraction import run_extraction_pass
 from triage.pipeline.relevance import run_relevance_pass
+from triage.pipeline.reports import generate_indicator_report
 from triage.pipeline.summarization import run_summarization_pass
 from triage.pipeline.verification import run_verification_pass
 from triage.webapp.projects import project_paths
@@ -37,6 +39,7 @@ _STAGE_LABELS = {
     "relevance": "Checking relevance",
     "extracting": "Extracting findings",
     "verifying": "Verifying findings",
+    "dating": "Dating findings",
 }
 
 
@@ -113,11 +116,13 @@ def _run_guarded(job_id: str, project_dir: Path, fn, *args) -> None:
         _finish(project_dir, job_id)
 
 
-def start_search_job(project_dir: Path, date_params: dict, max_results: int) -> str:
+def start_search_job(
+    project_dir: Path, date_params: dict, max_results: int, review_before_continue: bool = True,
+) -> str:
     job_id = _new_job(project_dir)
     thread = threading.Thread(
         target=_run_guarded,
-        args=(job_id, project_dir, _run_search_job, date_params, max_results),
+        args=(job_id, project_dir, _run_search_job, date_params, max_results, review_before_continue),
         daemon=True,
     )
     thread.start()
@@ -135,6 +140,19 @@ def start_process_job(project_dir: Path) -> str:
     return job_id
 
 
+def start_continue_job(project_dir: Path) -> str:
+    """Resumes a run paused for the analyst's relevance review (see
+    _run_process's stop_after_relevance): extraction -> verification -> summarization
+    only, since relevance already ran. Also fine to call with nothing actually pending
+    -- every stage skips documents it has no new work for."""
+    job_id = _new_job(project_dir)
+    thread = threading.Thread(
+        target=_run_guarded, args=(job_id, project_dir, _run_continue), daemon=True
+    )
+    thread.start()
+    return job_id
+
+
 def start_recheck_job(project_dir: Path, action: str, document_ids: list[int]) -> str:
     """Screening tab re-check: `action` is screening.ASK_MODEL (run relevance on exactly
     these reports) or screening.INCLUDE (override a "not relevant" verdict), followed by
@@ -147,11 +165,45 @@ def start_recheck_job(project_dir: Path, action: str, document_ids: list[int]) -
     return job_id
 
 
+def start_report_job(project_dir: Path, indicator_name: str) -> str:
+    """Writes one indicator's sourced report (see triage.pipeline.reports). Findings that
+    predate event dates are dated first, so the report's timeline has them."""
+    job_id = _new_job(project_dir)
+    thread = threading.Thread(
+        target=_run_guarded, args=(job_id, project_dir, _run_report, indicator_name), daemon=True
+    )
+    thread.start()
+    return job_id
+
+
+def _run_report(job_id: str, project_dir: Path, indicator_name: str) -> None:
+    try:
+        config_path, _reports_dir, db_path = project_paths(project_dir)
+        config = load_project_config(config_path)
+        entity = config.entities[0]
+        label = indicator_name.replace("_", " ")
+        with TriageStore(db_path) as store:
+            client = get_client()
+            failures, record = _make_recorder(job_id)
+
+            _set(job_id, step="dating", message="Dating findings...", progress=None)
+            record("dating", run_dating_pass(config, store, client, progress=_progress_callback(job_id, "dating")))
+
+            _set(job_id, step="reporting", message=f"Writing the {label} report...", progress=None)
+            generate_indicator_report(config, store, client, entity.name, indicator_name)
+        _set(job_id, status="done", step="done", message=_finish_message(failures))
+    except Exception as exc:  # noqa: BLE001 -- surfaced to the UI, never dropped silently
+        _set(job_id, status="error", error=str(exc), message=str(exc))
+
+
 def _run_recheck(job_id: str, project_dir: Path, action: str, document_ids: list[int]) -> None:
     _run_process(job_id, project_dir, already_running=True, recheck=(action, document_ids))
 
 
-def _run_search_job(job_id: str, project_dir: Path, date_params: dict, max_results: int) -> None:
+def _run_search_job(
+    job_id: str, project_dir: Path, date_params: dict, max_results: int,
+    review_before_continue: bool,
+) -> None:
     try:
         config_path, reports_dir, db_path = project_paths(project_dir)
         config = load_project_config(config_path)
@@ -174,18 +226,77 @@ def _run_search_job(job_id: str, project_dir: Path, date_params: dict, max_resul
                     skipped_empty=summary.skipped_empty,
                 )
 
-        _run_process(job_id, project_dir, already_running=True)
+        _run_process(job_id, project_dir, already_running=True, stop_after_relevance=review_before_continue)
     except Exception as exc:  # noqa: BLE001 -- surfaced to the UI, never dropped silently
         _set(job_id, status="error", error=str(exc), message=str(exc))
+
+
+def _progress_callback(job_id: str, stage: str):
+    def callback(done: int, total: int) -> None:
+        _set(
+            job_id,
+            message=f"{_STAGE_LABELS[stage]}... ({done}/{total})",
+            progress={"stage": stage, "done": done, "total": total},
+        )
+    return callback
+
+
+def _make_recorder(job_id: str):
+    # A pass swallows per-document LLMCallFailures (so one bad document doesn't abort
+    # the run) and reports them only through its RunSummary. Recording them here is
+    # what keeps a partly-failed run from ending at a plain "Done." -- a silently
+    # incomplete result set would look identical to a complete one.
+    failures: list[dict] = []
+
+    def _record(stage: str, summary) -> None:
+        failures.extend({"stage": stage, "error": err} for err in summary.errors)
+        _set(job_id, failures=list(failures))
+
+    return failures, _record
+
+
+def _finish_message(failures: list[dict]) -> str:
+    if not failures:
+        return "Done."
+    noun = "item" if len(failures) == 1 else "items"
+    return f"Done, but {len(failures)} {noun} couldn't be processed."
+
+
+def _run_downstream(job_id: str, config, store: TriageStore, client, failures: list[dict], record) -> None:
+    """Extraction -> verification -> summarization: the part of the pipeline that only
+    ever runs once relevance verdicts already exist. Shared by a run that goes straight
+    through and by start_continue_job, which resumes exactly here after the analyst's
+    relevance review."""
+    _set(job_id, step="extracting", message="Extracting findings...", progress=None)
+    record("extracting", run_extraction_pass(
+        config, store, client, progress=_progress_callback(job_id, "extracting")))
+
+    _set(job_id, step="verifying", message="Verifying findings...", progress=None)
+    record("verifying", run_verification_pass(
+        config, store, client, progress=_progress_callback(job_id, "verifying")))
+
+    # A no-op for findings extracted with an event_date; only dates ones that predate it.
+    _set(job_id, step="dating", message="Dating findings...", progress=None)
+    record("dating", run_dating_pass(config, store, client, progress=_progress_callback(job_id, "dating")))
+
+    _set(job_id, step="summarizing", message="Summarizing by indicator...", progress=None)
+    record("summarizing", run_summarization_pass(config, store, client))
 
 
 def _run_process(
     job_id: str, project_dir: Path, already_running: bool = False,
     recheck: tuple[str, list[int]] | None = None,
+    stop_after_relevance: bool = False,
 ) -> None:
     """recheck: (action, document_ids) from the Screening tab. Only the relevance step
     differs -- everything downstream (extraction, verification, summaries, and the
-    failure reporting) is the normal pipeline, which picks up whatever now needs work."""
+    failure reporting) is the normal pipeline, which picks up whatever now needs work.
+
+    stop_after_relevance: pause after relevance verdicts are in, before any extraction
+    or verification call is made, so the analyst can review what the model judged
+    relevant before spending the more expensive downstream calls on it. Only ever set
+    on the initial search-triggered run -- never on a recheck, which is itself the
+    analyst already acting on that review, so it always runs on through to done."""
     if not already_running:
         _new_job_reset(job_id)
     try:
@@ -200,25 +311,7 @@ def _run_process(
                 store.insert_document(doc)
 
             client = get_client()
-
-            def _progress_callback(stage: str):
-                def callback(done: int, total: int) -> None:
-                    _set(
-                        job_id,
-                        message=f"{_STAGE_LABELS[stage]}... ({done}/{total})",
-                        progress={"stage": stage, "done": done, "total": total},
-                    )
-                return callback
-
-            # A pass swallows per-document LLMCallFailures (so one bad document doesn't
-            # abort the run) and reports them only through its RunSummary. Recording
-            # them here is what keeps a partly-failed run from ending at a plain "Done."
-            # -- a silently incomplete result set would look identical to a complete one.
-            failures: list[dict] = []
-
-            def _record(stage: str, summary) -> None:
-                failures.extend({"stage": stage, "error": err} for err in summary.errors)
-                _set(job_id, failures=list(failures))
+            failures, record = _make_recorder(job_id)
 
             if recheck and recheck[0] == screening.INCLUDE:
                 # The analyst's call replaces the model's "not relevant": record it and go
@@ -227,30 +320,42 @@ def _run_process(
                 store.override_relevance(recheck[1])
             elif recheck:
                 _set(job_id, step="relevance", message="Asking the model about the selected reports...", progress=None)
-                _record("relevance", run_relevance_pass(
-                    config, store, client, document_ids=recheck[1], progress=_progress_callback("relevance")))
+                record("relevance", run_relevance_pass(
+                    config, store, client, document_ids=recheck[1], progress=_progress_callback(job_id, "relevance")))
             else:
                 _set(job_id, step="relevance", message="Checking relevance...", progress=None)
-                _record("relevance", run_relevance_pass(
-                    config, store, client, progress=_progress_callback("relevance")))
+                record("relevance", run_relevance_pass(
+                    config, store, client, progress=_progress_callback(job_id, "relevance")))
 
-            _set(job_id, step="extracting", message="Extracting findings...", progress=None)
-            _record("extracting", run_extraction_pass(
-                config, store, client, progress=_progress_callback("extracting")))
+            if stop_after_relevance and not recheck:
+                # Freeing this project's job slot happens automatically once this function
+                # returns (_run_guarded's `finally` always calls _finish) -- so a screening
+                # recheck or the eventual "Continue" can start its own job right away.
+                _set(
+                    job_id, status="awaiting_review", step="awaiting_review",
+                    message="Relevance check complete -- review before continuing.", progress=None,
+                )
+                return
 
-            _set(job_id, step="verifying", message="Verifying findings...", progress=None)
-            _record("verifying", run_verification_pass(
-                config, store, client, progress=_progress_callback("verifying")))
+            _run_downstream(job_id, config, store, client, failures, record)
 
-            _set(job_id, step="summarizing", message="Summarizing by indicator...", progress=None)
-            _record("summarizing", run_summarization_pass(config, store, client))
+        _set(job_id, status="done", step="done", message=_finish_message(failures))
+    except Exception as exc:  # noqa: BLE001
+        _set(job_id, status="error", error=str(exc), message=str(exc))
 
-        if failures:
-            noun = "item" if len(failures) == 1 else "items"
-            message = f"Done, but {len(failures)} {noun} couldn't be processed."
-        else:
-            message = "Done."
-        _set(job_id, status="done", step="done", message=message)
+
+def _run_continue(job_id: str, project_dir: Path) -> None:
+    """Resumes a run paused by stop_after_relevance: extraction -> verification ->
+    summarization only, since relevance already ran."""
+    _new_job_reset(job_id)
+    try:
+        config_path, _reports_dir, db_path = project_paths(project_dir)
+        config = load_project_config(config_path)
+        with TriageStore(db_path) as store:
+            client = get_client()
+            failures, record = _make_recorder(job_id)
+            _run_downstream(job_id, config, store, client, failures, record)
+        _set(job_id, status="done", step="done", message=_finish_message(failures))
     except Exception as exc:  # noqa: BLE001
         _set(job_id, status="error", error=str(exc), message=str(exc))
 

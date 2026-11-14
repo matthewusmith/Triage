@@ -37,8 +37,8 @@ class LLMCallFailure(RuntimeError):
 
 def get_client() -> Anthropic:
     """The Anthropic SDK reads ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL itself, which is
-    how Triage can be pointed at any Anthropic-compatible server (e.g. LM Studio's
-    local one) with no code change -- see .env.example."""
+    how Triage can be pointed at any Anthropic-compatible server (a corporate gateway,
+    or a local model server) with no code change -- see .env.example."""
     load_env()
     return Anthropic()
 
@@ -114,7 +114,7 @@ def request_with_retries(
             if _is_context_overflow(exc):
                 raise LLMCallFailure(
                     f"{label}: the text is longer than the model's loaded context window. "
-                    "Reload the model with a larger context length (LM Studio: model settings > Context Length)."
+                    "Load the model with a larger context length, or use one with a bigger context window."
                 ) from exc
             rate_limit_attempts += 1
             if rate_limit_attempts > max_rate_limit_retries:
@@ -160,16 +160,22 @@ def request_with_retries(
                 {"role": "assistant", "content": response.content},
                 {
                     "role": "user",
+                    # Every tool_use block in the assistant turn needs a result, or the API
+                    # rejects the retry with a 400 -- and the model can emit the forced tool
+                    # more than once in a single response. The first is the one we parsed.
                     "content": [
                         {
                             "type": "tool_result",
-                            "tool_use_id": tool_use.id,
+                            "tool_use_id": block.id,
                             "content": (
                                 f"Your input did not match the required schema:\n{exc}\n"
                                 f"Call {tool['name']} again with corrected input."
+                                if block is tool_use
+                                else f"Ignored: call {tool['name']} exactly once."
                             ),
                             "is_error": True,
                         }
+                        for block in tool_use_blocks
                     ],
                 },
             ]
@@ -204,7 +210,7 @@ def request_chat_reply(
             if _is_context_overflow(exc):
                 raise LLMCallFailure(
                     f"{label}: the text is longer than the model's loaded context window. "
-                    "Reload the model with a larger context length (LM Studio: model settings > Context Length)."
+                    "Load the model with a larger context length, or use one with a bigger context window."
                 ) from exc
             rate_limit_attempts += 1
             if rate_limit_attempts > max_rate_limit_retries:

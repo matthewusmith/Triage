@@ -14,16 +14,17 @@ from __future__ import annotations
 
 import io
 import tempfile
+from email.utils import parsedate_to_datetime
 import zipfile
 from pathlib import Path
-from urllib.parse import urlparse
 
 from flask import Flask, abort, jsonify, request, send_file
 
-from triage import screening
+from triage import coverage, screening
 from triage.config import load_project_config
 from triage.db.store import TriageStore
 from triage.export.csv_export import export_all
+from triage.grounding import locate_quote
 from triage.ingestion.loader import SUPPORTED_SUFFIXES, load_one
 from triage.ingestion.tavily_search import (
     DEFAULT_MAX_RESULTS,
@@ -33,6 +34,8 @@ from triage.ingestion.tavily_search import (
 )
 from triage.llm.client import LLMCallFailure, get_client, request_chat_reply
 from triage.llm.prompts import build_chat_system_prompt
+from triage.pipeline.reports import load_report_payload
+from triage.report_info import outlet_from_url, report_info
 from triage.webapp import jobs
 from triage.webapp.projects import (
     ensure_project_dir,
@@ -43,28 +46,8 @@ from triage.webapp.projects import (
 )
 
 
-def _outlet_from_url(url: str) -> str:
-    try:
-        host = urlparse(url).netloc
-    except ValueError:
-        return ""
-    return host[4:] if host.startswith("www.") else host
-
-
-def _report_info(filepath: str, filename: str) -> dict:
-    """Title / outlet / publish date for a report, read from the header the search step
-    writes into its file (see parse_report_header). A report whose file has gone missing
-    or unreadable falls back to its filename rather than failing the whole response --
-    this feeds the Findings table, which must keep working."""
-    try:
-        header = parse_report_header(Path(filepath).read_text(encoding="utf-8"), fallback_title=filename)
-    except OSError:
-        return {"title": filename, "outlet": "", "published": ""}
-    return {
-        "title": header["title"],
-        "outlet": _outlet_from_url(header["source"]),
-        "published": header["published"],
-    }
+_outlet_from_url = outlet_from_url
+_report_info = report_info
 
 
 def _report_priority(progress: dict) -> int:
@@ -75,6 +58,18 @@ def _report_priority(progress: dict) -> int:
     if progress["flagged_unreviewed"]:
         return 0
     return 1 if progress["reviewed"] < progress["total"] else 2
+
+
+def _published_timestamp(published: str) -> float:
+    """Sort key for a report's Published header ('Sat, 26 Sep 2026 16:00:00 GMT'); reports
+    with no usable date sort as the oldest."""
+    try:
+        return parsedate_to_datetime(published).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+REPORT_LIST_SORTS = ("needs_review", "newest", "outlet")
 
 
 def create_app(projects_root: Path) -> Flask:
@@ -128,6 +123,11 @@ def create_app(projects_root: Path) -> Flask:
         except TavilySearchError as exc:
             return jsonify({"error": str(exc)}), 400
 
+        # Default on: pausing after relevance (before the costlier extraction/verification
+        # calls) so the analyst can see what the model judged relevant before spending
+        # them. An analyst who'd rather not stop for it unchecks the box on the form.
+        review_before_continue = bool(body.get("review_before_continue", True))
+
         project_dir = ensure_project_dir(projects_root, group)
         # Refuse before write_project_config: rewriting project.yaml under a run that's
         # already using it would change its entities/indicators mid-flight.
@@ -137,7 +137,10 @@ def create_app(projects_root: Path) -> Flask:
         write_project_config(project_dir, group, aliases, indicators)
 
         try:
-            job_id = jobs.start_search_job(project_dir, date_params, max_results=DEFAULT_MAX_RESULTS)
+            job_id = jobs.start_search_job(
+                project_dir, date_params, max_results=DEFAULT_MAX_RESULTS,
+                review_before_continue=review_before_continue,
+            )
         except jobs.JobAlreadyRunning as exc:
             return _already_running(exc.job_id)
         return jsonify({"job_id": job_id, "project": slugify_group_name(group)})
@@ -172,6 +175,10 @@ def create_app(projects_root: Path) -> Flask:
                 # than reading as "never searched".
                 last_run = runs[0] if runs else None
                 last_searched_at = (last_run["completed_at"] if last_run else None) or store.latest_ingested_at()
+            # A cheap in-memory lookup (see jobs.active_job_id) -- lets the sidebar show
+            # a "running" indicator for an entity the analyst isn't currently viewing,
+            # including a job started from another browser tab/session.
+            running_job_id = jobs.active_job_id(entry)
             entries.append({
                 "slug": entry.name,
                 "name": entity.name,
@@ -181,6 +188,8 @@ def create_app(projects_root: Path) -> Flask:
                 "last_search_status": last_run["status"] if last_run else None,
                 "run_count": len(runs),
                 "datapoints_total": counts["datapoints_total"],
+                "running": running_job_id is not None,
+                "running_job_id": running_job_id,
             })
         entries.sort(key=lambda p: p["last_searched_at"] or "", reverse=True)
         return jsonify({"projects": entries})
@@ -226,10 +235,16 @@ def create_app(projects_root: Path) -> Flask:
         with TriageStore(db_path) as store:
             counts = store.summary_counts()
             indicator_cards = []
+            info_cache: dict = {}  # report headers, read once and shared across indicators
             for ind in config.indicators:
                 rows = store.datapoints_with_review(entity=entity.name, indicator=ind.name)
+                report = load_report_payload(store, entity.name, ind.name, info_cache)
                 supported = sum(1 for r in rows if r["verification_status"] == "supported")
                 flagged = sum(1 for r in rows if r["verification_status"] in ("overstated", "unsupported"))
+                # Pipeline-side ledger, like supported/overstated above -- whether the
+                # quote was actually found in the source text, independent of whether
+                # an analyst has looked at it (see DESIGN.md's Two Ledgers Rule).
+                grounded = sum(1 for r in rows if r["grounding_status"] in ("confirmed", "fuzzy_match"))
                 reviewed = sum(1 for r in rows if r["review_status"] != "unreviewed")
                 summary_row = store.get_indicator_summary(entity.name, ind.name)
                 indicator_cards.append({
@@ -240,7 +255,11 @@ def create_app(projects_root: Path) -> Flask:
                     "count": len(rows),
                     "supported": supported,
                     "overstated": flagged,
+                    "grounded": grounded,
                     "reviewed": reviewed,
+                    "report_state": report["state"],
+                    "report_stale": report["stale"],
+                    "report_confidence": report["confidence"],
                 })
 
             sources: dict[str, dict] = {}
@@ -288,6 +307,54 @@ def create_app(projects_root: Path) -> Flask:
             } if last_run else None,
             "run_count": len(runs),
         })
+
+    # --- indicator reports: the sourced roll-up shown on the Overview --------------------
+
+    def _indicator_or_404(config, indicator: str):
+        match = next((i for i in config.indicators if i.name == indicator), None)
+        if match is None:
+            abort(404, description=f"No indicator {indicator!r} in this project.")
+        return match
+
+    @app.get("/api/projects/<slug>/indicators/<indicator>/report")
+    def api_indicator_report(slug, indicator):
+        project_dir = _project_dir(slug)
+        config_path, _, db_path = project_paths(project_dir)
+        config = load_project_config(config_path)
+        ind = _indicator_or_404(config, indicator)
+        entity = config.entities[0]
+        with TriageStore(db_path) as store:
+            payload = load_report_payload(store, entity.name, ind.name)
+        return jsonify({
+            **payload,
+            "indicator": {
+                "slug": ind.name,
+                "name": prettify_indicator_name(ind.name),
+                "description": ind.description,
+            },
+        })
+
+    @app.post("/api/projects/<slug>/indicators/<indicator>/report")
+    def api_indicator_report_generate(slug, indicator):
+        """Writes (or rewrites) the indicator's report in a background job -- one model call,
+        preceded by dating any findings that predate event dates."""
+        project_dir = _project_dir(slug)
+        config_path, _, db_path = project_paths(project_dir)
+        config = load_project_config(config_path)
+        ind = _indicator_or_404(config, indicator)
+        entity = config.entities[0]
+        with TriageStore(db_path) as store:
+            has_findings = bool(store.datapoints_for(entity=entity.name, indicator=ind.name))
+        if not has_findings:
+            return jsonify({"error": "There are no findings for this indicator to write a report from."}), 400
+        running = jobs.active_job_id(project_dir)
+        if running:
+            return _already_running(running)
+        try:
+            job_id = jobs.start_report_job(project_dir, ind.name)
+        except jobs.JobAlreadyRunning as exc:
+            return _already_running(exc.job_id)
+        return jsonify({"job_id": job_id})
 
     # --- screening: what happened to every retrieved report ------------------------------
 
@@ -401,6 +468,67 @@ def create_app(projects_root: Path) -> Flask:
             return _already_running(exc.job_id)
         return jsonify({"job_id": job_id})
 
+    @app.get("/api/projects/<slug>/coverage")
+    def api_coverage(slug):
+        """Does the set of reports that became findings rest on a fair share of what was
+        retrieved? Counts per screening outcome, plus the notes from triage.coverage about
+        exclusions that look wrong (most reports skipped over a name variant, excluded reports
+        that name the entity many times, reports with no verdict yet)."""
+        project_dir = _project_dir(slug)
+        config_path, _, db_path = project_paths(project_dir)
+        config = load_project_config(config_path)
+        entity = config.entities[0]
+        current_hash = config.config_hash()
+
+        with TriageStore(db_path) as store:
+            rows = store.screening_rows()
+            runs = store.list_search_runs(entity_name=entity.name)
+
+        outcomes, excluded = [], []
+        for r in rows:
+            outcome = screening.classify(r, current_hash)["outcome"]
+            outcomes.append(outcome)
+            if outcome == screening.USED:
+                continue
+            try:
+                text = Path(r["filepath"]).read_text(encoding="utf-8")
+            except OSError:
+                text = ""
+            excluded.append({
+                "document_id": r["document_id"],
+                "title": _report_info(r["filepath"], r["filename"])["title"],
+                "outcome": outcome,
+                "text": text,
+            })
+
+        funnel = screening.funnel(outcomes)
+        return jsonify({
+            "funnel": funnel,
+            "entity": {"name": entity.name, "aliases": entity.aliases},
+            "searches": {
+                "runs": len(runs),
+                "fetched": sum(x["fetched_count"] or 0 for x in runs),
+                "discarded_too_short": sum(x["skipped_empty_count"] or 0 for x in runs),
+            },
+            "notes": coverage.build_notes(entity.name, entity.aliases, funnel, excluded),
+        })
+
+    @app.post("/api/projects/<slug>/continue")
+    def api_continue(slug):
+        """Resumes a run paused for the analyst's relevance review (job status
+        'awaiting_review'): extraction, verification, and summarization for whatever is
+        currently judged relevant. Also safe to call with nothing pending -- every stage
+        skips documents it has no new work for."""
+        project_dir = _project_dir(slug)
+        running = jobs.active_job_id(project_dir)
+        if running:
+            return _already_running(running)
+        try:
+            job_id = jobs.start_continue_job(project_dir)
+        except jobs.JobAlreadyRunning as exc:
+            return _already_running(exc.job_id)
+        return jsonify({"job_id": job_id})
+
     # --- findings --------------------------------------------------------------------
 
     DEFAULT_PAGE_SIZE = 50
@@ -468,6 +596,93 @@ def create_app(projects_root: Path) -> Flask:
             "total": total,
         })
 
+    @app.get("/api/projects/<slug>/report-list")
+    def api_report_list(slug):
+        """The Findings tab's left pane: one entry per report that has at least one finding
+        matching the filters (indicator / verification / review), with that report's whole-
+        report review progress. `q` narrows to reports whose title, outlet, or any matching
+        finding's assessment or quote contains the text. `finding_ids` are the matching
+        findings in id order -- the order j/k steps through them."""
+        db_path, filter_kwargs = _finding_filters(slug)
+        filter_kwargs.pop("document_id", None)
+        config = load_project_config(project_paths(_project_dir(slug))[0])
+        indicator_order = {ind.name: i for i, ind in enumerate(config.indicators)}
+        sort = request.args.get("sort") or "needs_review"
+        if sort not in REPORT_LIST_SORTS:
+            return jsonify({"error": f"sort must be one of {', '.join(REPORT_LIST_SORTS)}."}), 400
+        query = (request.args.get("q") or "").strip().lower()
+
+        with TriageStore(db_path) as store:
+            rows = store.datapoints_with_review(**filter_kwargs, sort="default")
+            grouped: dict[int, dict] = {}
+            for r in rows:
+                entry = grouped.get(r["document_id"])
+                if entry is None:
+                    entry = grouped[r["document_id"]] = {
+                        "document_id": r["document_id"],
+                        "filename": r["filename"],
+                        **_report_info(r["filepath"], r["filename"]),
+                        "finding_ids": [],
+                        "matching_by_indicator": {},
+                        "indicators": [],
+                        "text": [],
+                    }
+                entry["finding_ids"].append(r["id"])
+                entry["matching_by_indicator"].setdefault(r["indicator_name"], []).append(r["id"])
+                label = prettify_indicator_name(r["indicator_name"])
+                if label not in entry["indicators"]:
+                    entry["indicators"].append(label)
+                entry["text"].append(f"{r['assessment']} {r['evidence_quote']}".lower())
+            progress = store.document_review_progress(list(grouped))
+            # A report's findings grouped by indicator -- the unit the analyst decides on. Counted
+            # over the whole report, whatever the filters matched (like `progress` above).
+            group_stats: dict[int, dict[str, dict]] = {}
+            for r in store.datapoints_with_review(entity=filter_kwargs["entity"], sort="default"):
+                if r["document_id"] not in grouped:
+                    continue
+                g = group_stats.setdefault(r["document_id"], {}).setdefault(
+                    r["indicator_name"], {"total": 0, "reviewed": 0, "flagged_unreviewed": 0})
+                g["total"] += 1
+                if r["review_status"] != "unreviewed":
+                    g["reviewed"] += 1
+                elif r["verification_status"] in ("overstated", "unsupported"):
+                    g["flagged_unreviewed"] += 1
+
+        reports = []
+        for doc_id, e in grouped.items():
+            haystack = " ".join([e["title"].lower(), e["outlet"].lower(), *e["text"]])
+            if query and query not in haystack:
+                continue
+            prog = progress.get(doc_id, {"total": 0, "reviewed": 0, "flagged_unreviewed": 0})
+            e.pop("text")
+            by_indicator = e.pop("matching_by_indicator")
+            stats = group_stats.get(doc_id, {})
+            groups = [
+                {
+                    "slug": name,
+                    "indicator": prettify_indicator_name(name),
+                    "finding_ids": ids,  # the matching findings in this group
+                    **stats.get(name, {"total": len(ids), "reviewed": 0, "flagged_unreviewed": 0}),
+                }
+                for name, ids in sorted(by_indicator.items(), key=lambda kv: indicator_order.get(kv[0], 999))
+            ]
+            reports.append({
+                **e, **prog, "matching": len(e["finding_ids"]), "groups": groups,
+                "group_total": len(stats), "group_reviewed": sum(1 for g in stats.values() if g["reviewed"] >= g["total"]),
+            })
+
+        if sort == "newest":
+            reports.sort(key=lambda r: (-_published_timestamp(r["published"]), r["title"].lower()))
+        elif sort == "outlet":
+            reports.sort(key=lambda r: ((r["outlet"] or r["filename"]).lower(), r["title"].lower()))
+        else:
+            reports.sort(key=lambda r: (_report_priority(r), -_published_timestamp(r["published"]), r["title"].lower()))
+
+        return jsonify({
+            "reports": reports,
+            "totals": {"reports": len(reports), "findings": sum(r["matching"] for r in reports)},
+        })
+
     @app.get("/api/projects/<slug>/findings/queue")
     def api_findings_queue(slug):
         """Every matching finding as {id, document_id}, in `sort` order, unpaginated --
@@ -485,7 +700,7 @@ def create_app(projects_root: Path) -> Flask:
         _, _, db_path = project_paths(project_dir)
         body = request.get_json(force=True) or {}
         status = body.get("status", "unreviewed")
-        note = body.get("note", "")
+        note = body.get("note")  # absent: leave the finding's note as it is
         if status not in ("unreviewed", "confirmed", "dismissed"):
             return jsonify({"error": "status must be unreviewed, confirmed, or dismissed."}), 400
         with TriageStore(db_path) as store:
@@ -499,7 +714,7 @@ def create_app(projects_root: Path) -> Flask:
         body = request.get_json(force=True) or {}
         ids = [int(i) for i in body.get("ids", [])]
         status = body.get("status", "unreviewed")
-        note = body.get("note", "")
+        note = body.get("note")  # absent: leave each finding's note as it is
         if status not in ("unreviewed", "confirmed", "dismissed"):
             return jsonify({"error": "status must be unreviewed, confirmed, or dismissed."}), 400
         if not ids:
@@ -548,6 +763,7 @@ def create_app(projects_root: Path) -> Flask:
         _, _, db_path = project_paths(project_dir)
         with TriageStore(db_path) as store:
             row = store.get_document(document_id)
+            datapoints = store.datapoints_for_document(document_id) if row is not None else []
         if row is None:
             abort(404)
         doc = load_one(Path(row["filepath"]))
@@ -559,6 +775,12 @@ def create_app(projects_root: Path) -> Flask:
             "outlet": _outlet_from_url(header["source"]),
             "published": header["published"],
             "body": header["body"],
+            # finding id -> [start, end) offsets of its quote in `body` (null if the quote
+            # can't be located), found with the same normalization the grounding check uses.
+            "spans": {
+                str(d["id"]): (list(span) if (span := locate_quote(d["evidence_quote"], header["body"])) else None)
+                for d in datapoints
+            },
         })
 
     # --- chat (ad-hoc Q&A over an entity's own retrieved reports) --------------------

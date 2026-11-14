@@ -23,6 +23,12 @@ in Excel or Google Sheets.
 3. **Verification** -- a second check specifically asks "does this assessment actually
    follow from this quote, or does it overreach?" This catches a real quote paired with
    a conclusion that goes further than the text supports.
+4. **Summaries** -- a short roll-up per indicator of what its findings say. In the web
+   app you can also ask for a fuller, sourced **indicator report** (see "Indicator
+   reports" below).
+
+Extraction also records when each finding's event took place (`event_date`), which is
+not the same as the article's publish date, so findings can be placed on a timeline.
 
 Every finding stays visible with its checks attached -- nothing is silently dropped,
 so you can decide for yourself how much to trust each one.
@@ -66,10 +72,16 @@ own API keys -- so nothing here depends on anything from another machine.
 
 **1. Get the code**
 
+Either clone the repository or unzip a copy of the project folder, then `cd` into it:
+
 ```
-git clone https://github.com/matthewusmith/Triage.git
+git clone <repository-url> Triage    # or unzip Triage.zip
 cd Triage
 ```
+
+If you're moving Triage onto a network where an older copy is already set up with its
+own integrations (an internal LLM gateway, search API, database, proxy settings),
+don't overwrite that copy -- follow `MIGRATION_PROMPT.md` instead.
 
 **2. Create the virtual environment and install dependencies**
 
@@ -116,13 +128,18 @@ This step spends real API credits, so use a throwaway example:
 
 1. In the web form, enter a test group name (e.g. "Test Group"), one indicator (a
    short name plus a description of what counts as evidence for it), and a timeframe
-   (e.g. "week").
-2. Submit and watch the background job move through search -> ingest -> triage ->
-   extract -> verify.
-3. On the Overview screen, check the per-indicator summary card.
-4. On the Findings screen, open one finding's Report view and confirm the quote is
+   (e.g. "week"). Leave "Review what the model judges relevant before extracting
+   findings" checked (it's on by default).
+2. Submit and watch the background job move through search -> ingest -> relevance
+   triage, then stop: the app pauses on a review screen listing every retrieved
+   report and what the model judged relevant, before spending any extraction or
+   verification calls.
+3. Click a report to read it in the pane on the right; click "Continue" once you're
+   satisfied, and watch the job move on through extraction -> verification -> summary.
+4. On the Overview screen, check the per-indicator summary card.
+5. On the Findings screen, open one finding's Report view and confirm the quote is
    highlighted in the source text; try marking it confirmed/dismissed with a note.
-5. Export the CSV zip from the Overview screen and open it to confirm it looks right.
+6. Export the CSV zip from the Overview screen and open it to confirm it looks right.
 
 If that works end to end, Triage is confirmed working on the new machine.
 
@@ -157,9 +174,10 @@ your API key to that project's `.env`, then run:
 python -m triage run --project /path/to/my-project
 ```
 
-This ingests, triages, extracts, and verifies in one go. Or run the stages one at a
-time: `ingest`, `relevance`, `extract`, `verify` (each takes `--project`, and
-`--limit N` / `--force` to reprocess).
+This ingests, triages, extracts, verifies, and writes the per-indicator summaries in one
+go. Or run the stages one at a time: `ingest`, `relevance`, `extract`, `verify`,
+`summarize` (each takes `--project`; `--force` reprocesses, and the per-document stages
+also take `--limit N`).
 
 ### Finding reports via Tavily search (optional)
 
@@ -262,6 +280,20 @@ timeframe, and submit. Each submitted group gets its own project directory
 (auto-created under `--projects-dir`, same layout as `triage init`) -- you never see
 or manage "projects" directly, just search by group name again to update it.
 
+**Review before extracting.** By default, a search stops right after relevance triage
+-- before extraction or verification, the two more expensive AI passes -- so you can
+see what the model judged relevant (and why) before spending those calls on it. The
+review screen is a report list on the left and a reading pane on the right: click a
+title (or "Read report") to open a report inline without losing your place in the
+list, and use the arrows in the reading pane to step through reports one at a time.
+"Ask the model" and "Include anyway" work the same as on the Screening tab (see
+below) if you want to correct something before continuing. Click "Continue" to send
+whatever's currently judged relevant on to extraction; anything you didn't act on
+stays exactly as it was -- readable and recoverable from the Screening tab later, never
+lost. Uncheck "Review what the model judges relevant before extracting findings" on
+the search form if you'd rather the whole pipeline just run straight through, the way
+it always used to.
+
 The results screens mirror the CSV columns above -- an overview with a roll-up
 summary per indicator (a small extra AI call synthesizing that indicator's findings,
 hedged the same way the pipeline hedges everything else), a filterable findings
@@ -296,6 +328,22 @@ reasoning is kept and the report is labelled "Included by you". A report the mod
 against an earlier version of your indicators is flagged, since editing indicators does not
 re-judge reports already screened.
 
+**Indicator reports.** On the Overview, "Write the report" asks the model for a structured,
+sourced report on one indicator. It reads every finding you haven't dismissed and returns a
+bottom line, themed claims, conflicts, gaps and a timeline, and every claim cites the findings
+behind it. A citation of a finding the model wasn't shown is rejected. The quotes, outlets,
+dates and verdicts are looked up from the findings themselves, not copied from the model's
+output. Each claim's confidence is capped by the strength of the evidence it cites, and that
+cap is recomputed whenever the report is shown. So confirming findings raises a claim's
+confidence without a new model call. A report goes stale when the findings under it change;
+click "Regenerate" to rewrite it.
+
+**Coverage check.** At the bottom of the Overview, Triage checks whether the reports that
+*didn't* produce findings were fairly left out. It warns when the keyword pre-filter skipped
+most reports because the press spells the entity differently, and when the model judged a
+report not relevant even though the report names the entity many times. It also lists
+reports that haven't been judged yet or have no readable text.
+
 **Chat: ad-hoc questions over the retrieved reports.** The Chat tab lets you ask a free-form
 question about everything Triage retrieved for that entity -- things that don't map onto one of
 your defined indicators, so they'd never show up as a finding. Answers are grounded only in the
@@ -303,41 +351,19 @@ project's own reports, with clickable `[filename]` citations back to the source 
 a separate conversation from the pipeline's own extraction/verification calls and isn't checked
 the same two ways a finding is -- treat it as a research aid, not a finding.
 
-## Trying it against a local model (no API spend)
+## Pointing at a different model endpoint
 
-Triage talks to Anthropic's Messages API, and LM Studio's local server speaks the same
-protocol, so a local model can stand in for Claude with no code changes -- useful for
-testing without paying per call. Results will differ from Claude's -- a smaller
-local model may extract less, or judge "does this overreach?" differently -- so treat
-this as a way to exercise the tool, and re-check findings before trusting them.
+Triage talks to Anthropic's Messages API through the Anthropic SDK, which reads
+`ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` itself -- so any Anthropic-compatible server
+(a corporate gateway or proxy, or a local model server) can stand in with no code
+changes. `TRIAGE_MODEL` and `TRIAGE_MAX_CONCURRENCY` override the model name and
+concurrency from `project.yaml`; see `.env.example`. Each finding's `model_version`
+records which model produced it, and if a server rejects a prompt as too long for its
+loaded context window, the error says so instead of retrying.
 
-1. In LM Studio, download a model with tool-use support and start the server (Developer
-   tab > Start Server, or `lms server start`).
-2. Load it with a **large context window**. LM Studio loads models on demand with a small
-   default (often 8,192 tokens), and a news article plus Triage's prompt can exceed that;
-   the request then fails with "exceeds the available context size". Load it yourself:
-   `lms load google/gemma-4-12b-qat -c 32768 --parallel 4 --ttl 86400`
-   (`--parallel` = how many requests it can run at once; `--ttl` keeps it from unloading
-   after an idle hour -- LM Studio would then load it again on demand, typically with its
-   default context, unless you've changed that default in the model's settings).
-3. Run `.\start-local.ps1` (add `-CheckOnly` to just verify the setup). It sets
-   `ANTHROPIC_BASE_URL`, `TRIAGE_MODEL` and `TRIAGE_MAX_CONCURRENCY` for that one process,
-   checks the server, model and context length first, and keeps results in
-   `./web-projects-local` so they never mix with Claude-produced findings. Each finding's
-   `model_version` records which model produced it.
-
-By hand (e.g. the CLI): set those variables in your shell -- see `.env.example` -- and run
-commands as usual. The search step still calls Tavily, which is billed separately from
-Anthropic.
-
-## Running the notebook (no command line needed)
-
-If you're not comfortable with the command line, open `notebooks/phase1_walkthrough.ipynb`
-in Jupyter Lab instead -- it walks through the same steps interactively:
-
-```
-./.venv/Scripts/python.exe -m jupyter lab
-```
+Results from a different (especially smaller) model will differ -- it may extract less,
+or judge "does this overreach?" differently -- so re-check findings before trusting them.
+Keep such runs in a separate `--projects-dir` so they don't mix with your normal results.
 
 ## Running the tests
 
@@ -376,8 +402,18 @@ once after setup or after changing the prompts:
   always listed on the Screening tab.) Calls within a stage run
   concurrently (8 at a time by default; set `model.max_concurrency` in `project.yaml`,
   or `--max-concurrency` on the CLI, and lower it if you hit rate limits).
+- On top of that: one summary call per indicator whose set of findings changed since its
+  last summary, and one call each time you click
+  "Write the report"/"Regenerate" for an indicator report. Findings extracted by an older
+  version without an event date get one dating call per report, once. New findings already
+  carry their date, so that pass does nothing for them.
 - Reruns skip documents already processed at each stage, so an interrupted run (or
   Ctrl-C) can just be restarted -- use `--force` to reprocess everything instead.
+- In the web app, the default review-before-continuing pause (see "Review before
+  extracting" above) doesn't reduce relevance calls -- every retrieved report still
+  gets one -- but it's the checkpoint before extraction and verification, the two
+  priciest stages, so catching an obviously-irrelevant report there (rather than after
+  the fact on the Screening tab) means those calls never happen for it.
 - Once you've confirmed/dismissed some findings, `triage score` shows how well the
   pipeline's verdicts matched your decisions (see "Checking accuracy" above). What
   isn't built yet is scoring against a hand-labeled sample of *documents*, which is
