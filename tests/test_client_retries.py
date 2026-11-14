@@ -142,3 +142,35 @@ def test_chat_reply_also_fails_fast_on_context_overflow(monkeypatch):
     with pytest.raises(LLMCallFailure, match="context length"):
         request_chat_reply(client, model="local", system=SYSTEM, messages=[{"role": "user", "content": "hi"}], label="chat")
     assert len(client.calls) == 1
+
+
+def test_validation_retry_answers_every_tool_use_block():
+    """The model can emit the forced tool twice in one response. The retry must send a
+    tool_result for BOTH blocks, or the API rejects it with a 400."""
+    from types import SimpleNamespace
+
+    usage = SimpleNamespace(input_tokens=1, output_tokens=1, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+    bad = {"datapoints": [{"entity_name": "Nobody", "indicator_name": "financial_health", "assessment": "a", "evidence_quote": "q"}]}
+    responses = [
+        SimpleNamespace(stop_reason="tool_use", usage=usage, content=[
+            SimpleNamespace(type="tool_use", id="toolu_a", name="record_datapoints", input=bad),
+            SimpleNamespace(type="tool_use", id="toolu_b", name="record_datapoints", input=bad),
+        ]),
+        SimpleNamespace(stop_reason="tool_use", usage=usage, content=[
+            SimpleNamespace(type="tool_use", id="toolu_c", name="record_datapoints", input=VALID_INPUT),
+        ]),
+    ]
+    sent = []
+
+    def create(**kwargs):
+        sent.append(kwargs["messages"])
+        return responses[len(sent) - 1]
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    request_with_retries(
+        client, model="m", system=SYSTEM, messages=[{"role": "user", "content": []}],
+        tool=TOOL, parse=PARSE, label="test",
+    )
+    results = sent[1][-1]["content"]
+    assert [r["tool_use_id"] for r in results] == ["toolu_a", "toolu_b"]
+    assert all(r["type"] == "tool_result" and r["is_error"] for r in results)

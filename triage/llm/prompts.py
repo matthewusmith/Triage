@@ -21,6 +21,8 @@ RELEVANCE_TOOL_NAME = "record_relevance"
 EXTRACTION_TOOL_NAME = "record_datapoints"
 VERIFICATION_TOOL_NAME = "record_verdicts"
 SUMMARY_TOOL_NAME = "record_summary"
+DATING_TOOL_NAME = "record_event_dates"
+REPORT_TOOL_NAME = "record_indicator_report"
 
 
 def _entity_list_text(config: ProjectConfig) -> str:
@@ -135,6 +137,11 @@ distinct points.
 - `evidence_quote`: a short verbatim quote (<=25 words) copied EXACTLY from the document -- do not \
 paraphrase, summarize, or combine text from different parts of the document into one quote. This is \
 checked against the source text afterward, so accuracy matters more than eloquence.
+- `event_date`: when the event or situation the finding describes took place -- NOT when the report was \
+published. Use YYYY-MM-DD, YYYY-MM or YYYY, whichever precision the report supports. Resolve relative \
+phrases ("last week", "on Tuesday", "earlier this month") against the Published date in the document's \
+header. Use an empty string if the report doesn't say when it happened, or it describes an ongoing or \
+general condition with no particular date. Never guess a more precise date than the text supports.
 - Only extract what the document actually states or clearly implies. Do not invent facts, dates, or \
 figures not present in the text."""
     return [_cached_text_block(text)]
@@ -172,8 +179,13 @@ def build_extraction_tool(config: ProjectConfig) -> dict:
                                 "type": "string",
                                 "description": "A short verbatim quote (<=25 words) copied exactly from the document.",
                             },
+                            "event_date": {
+                                "type": "string",
+                                "description": "When the described event happened: YYYY, YYYY-MM or YYYY-MM-DD "
+                                "(not the publication date); empty string if the document doesn't say.",
+                            },
                         },
-                        "required": ["entity_name", "indicator_name", "assessment", "evidence_quote"],
+                        "required": ["entity_name", "indicator_name", "assessment", "evidence_quote", "event_date"],
                     },
                 }
             },
@@ -289,6 +301,234 @@ def build_summary_user_message(entity_name: str, indicator_name: str, findings: 
             "text": f"Entity: {entity_name}\nIndicator: {indicator_name}\n\nFindings:\n{findings_text}",
         }
     ]
+
+
+# --- Dating backfill: event dates for findings extracted before the field existed ------
+
+_DATING_SYSTEM_TEXT = """You are dating findings that a colleague extracted from a report. You will be \
+shown the report plus a numbered list of findings (an assessment and its evidence quote). For each one, \
+say when the event or situation it describes took place.
+
+## Instructions
+
+- Call {tool_name} exactly once with EXACTLY one answer per numbered finding, using its index.
+- `event_date` is when the thing described happened -- NOT when the report was published. Use YYYY-MM-DD, \
+YYYY-MM or YYYY, whichever precision the report supports.
+- Resolve relative phrases ("last week", "on Tuesday", "earlier this month") against the Published date in \
+the document's header.
+- Use an empty string if the report doesn't say when it happened, or the finding describes an ongoing or \
+general condition with no particular date. Never guess a more precise date than the text supports."""
+
+
+def build_dating_system_prompt() -> list[dict]:
+    return [_cached_text_block(_DATING_SYSTEM_TEXT.format(tool_name=DATING_TOOL_NAME))]
+
+
+def build_dating_user_message(doc: Document, findings: list[dict]) -> list[dict]:
+    lines = []
+    for i, f in enumerate(findings):
+        lines.append(f"[{i}] assessment: {f['assessment']}\n    evidence_quote: {f['evidence_quote']!r}")
+    return [
+        _document_block(doc),
+        {"type": "text", "text": "Findings to date:\n" + "\n".join(lines)},
+    ]
+
+
+def build_dating_tool() -> dict:
+    return {
+        "name": DATING_TOOL_NAME,
+        "description": "Record the event date (or an empty string) for every numbered finding.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "dates": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "index": {"type": "integer"},
+                            "event_date": {
+                                "type": "string",
+                                "description": "YYYY, YYYY-MM, YYYY-MM-DD, or an empty string.",
+                            },
+                        },
+                        "required": ["index", "event_date"],
+                    },
+                }
+            },
+            "required": ["dates"],
+        },
+    }
+
+
+# --- Pass 4: sourced indicator report -------------------------------------------------------
+
+_REPORT_SYSTEM_TEXT = """You are writing a sourced analytic roll-up for a researcher tracking one indicator \
+about one entity. You will be shown every finding Triage extracted for that indicator. Each finding has an \
+id (F<number>), the outlet and dates, a verification verdict, an assessment, and a verbatim evidence quote \
+from a press report. The researcher will read your report instead of reading each finding, and will click \
+any citation to check it against the quote and the original article -- so every statement must be \
+traceable.
+
+## Rules
+
+- Use ONLY the findings provided. No outside knowledge, no inference beyond what the findings say.
+- Every claim cites the ids of the findings that support it, in `finding_ids` (integers, without the "F"). \
+Cite all findings that make the same point, not just one.
+- A claim must not say more than its cited findings say. Match its scope: if the evidence is about one \
+faction, one incident or one month, say so rather than generalizing to the whole entity.
+- Merge findings that report the same thing into a single claim. Do not repeat a point.
+- Findings marked `overstated` or `unsupported` were flagged by a fact-check against their own quote. Never \
+build a claim on them, and never write a claim, or any part of the bottom line, about the fact-check itself \
+(e.g. "this was flagged as unsupported"). Simply leave them out: the researcher sees every finding you didn't \
+use, with its verdict, in a separate list. The one exception is a flagged finding that contradicts a \
+supported one -- describe that disagreement neutrally in `conflicts`.
+- A claim describes the world (what the entity did or what happened), not the quality of the evidence. \
+Evidence quality belongs only in `confidence` and `confidence_reason`.
+- Attribute claims to whoever makes them ("CENTCOM reported", "the IRGC said", "an opposition group \
+claims"), especially when only one source does. Never use words like "confirmed", "verified" or \
+"established" anywhere in the memo, including the bottom line: how well a claim is established is expressed \
+only through `confidence`.
+- The bottom line, like every other part of the memo, never mentions the fact-check, "flagged" findings, or \
+what was left out.
+- Findings marked `analyst-confirmed` were reviewed and accepted by the researcher.
+- Where findings disagree, record it in `conflicts` instead of smoothing it over.
+- Dates: only use dates that appear in the findings' `event` or `published` fields. Do not work out new ones.
+
+## Confidence
+
+For each claim, `confidence` is your honest read of how well the cited evidence supports it:
+- `high`: several independent outlets agree and the quotes state it plainly.
+- `medium`: a single outlet, or the quotes hedge, or the evidence only partly covers the claim.
+- `low`: thin, hedged, flagged by the fact-check, or contradicted elsewhere.
+`confidence_reason` is one short sentence naming the specific reason (e.g. "Three outlets report the \
+same seizure" or "Only one opinion piece says this"). The system caps confidence by its own evidence \
+rules, so do not inflate it.
+
+## Shape
+
+The report is a short memo, read top to bottom, in the plain declarative style of a newsmagazine briefing.
+
+- `bottom_line`: the two to three sentence answer to "what do the reports say about this indicator?", \
+written as a claim with its own citations and confidence.
+- `sections`: three to five sections, each ONE claim, ordered by importance. A section has:
+  - `heading`: a short declarative headline stating the claim (ten words or fewer, e.g. "The IRGC fired on \
+U.S. warships in September"), not a topic label.
+  - `claim`: a paragraph of two to four sentences (under eighty words) that makes the claim in plain prose, \
+with its citations and confidence. Write for a reader who will not open the evidence.
+  - `support`: the evidence behind the paragraph, as at most four bullets, strongest first. Each bullet is \
+one sentence naming a source and what it reports -- the specific figure, date, place or detail (e.g. "CENTCOM \
+said the missiles were fired toward two warships on 5 September") -- with the ids of the findings it rests \
+on. One bullet per cited finding is usual; do not pad. The paragraph is the synthesis (what the evidence \
+adds up to); the bullets are the evidence itself, so they may overlap the paragraph's facts but should be \
+more specific and always attributed.
+- `conflicts`: only genuine disagreements between findings (each cites at least two). Use an empty list if \
+there are none.
+- `gaps`: up to four short sentences on what the indicator's description asks about that the findings do \
+not address. No citations -- these are absences.
+- `timeline`: up to eight dated events worth plotting, each a short label (twelve words or fewer) and the \
+findings that report it. Do not write dates in labels; the system takes them from the findings.
+
+Call {tool_name} exactly once."""
+
+
+def build_report_system_prompt() -> list[dict]:
+    return [_cached_text_block(_REPORT_SYSTEM_TEXT.format(tool_name=REPORT_TOOL_NAME))]
+
+
+def build_report_user_message(
+    entity_name: str, aliases: list[str], indicator_name: str, indicator_description: str, findings: list[dict]
+) -> list[dict]:
+    alias_note = f" (also known as: {', '.join(aliases)})" if aliases else ""
+    lines = []
+    for f in findings:
+        flags = [f["verification_status"]]
+        if f.get("review_status") == "confirmed":
+            flags.append("analyst-confirmed")
+        head = (
+            f"[F{f['id']}] outlet: {f['outlet'] or 'unknown'} | published: {f['published'] or 'unknown'} | "
+            f"event: {f['event_date'] or 'not stated'} | {', '.join(flags)}"
+        )
+        body = f"    assessment: {f['assessment']}\n    quote: {f['evidence_quote']!r}"
+        if f.get("verification_note"):
+            body += f"\n    fact-check note: {f['verification_note']}"
+        lines.append(head + "\n" + body)
+    return [
+        {
+            "type": "text",
+            "text": (
+                f"Entity: {entity_name}{alias_note}\n"
+                f"Indicator: {indicator_name} -- {indicator_description}\n\n"
+                f"Findings ({len(findings)}):\n\n" + "\n\n".join(lines)
+            ),
+        }
+    ]
+
+
+def _claim_schema() -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string"},
+            "finding_ids": {"type": "array", "items": {"type": "integer"}, "minItems": 1},
+            "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+            "confidence_reason": {"type": "string"},
+        },
+        "required": ["text", "finding_ids", "confidence", "confidence_reason"],
+    }
+
+
+def build_report_tool() -> dict:
+    ids = {"type": "array", "items": {"type": "integer"}}
+    return {
+        "name": REPORT_TOOL_NAME,
+        "description": "Record the sourced roll-up report for this indicator.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "bottom_line": _claim_schema(),
+                "sections": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "heading": {"type": "string"},
+                            "claim": _claim_schema(),
+                            "support": {
+                                "type": "array",
+                                "maxItems": 4,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {"text": {"type": "string"}, "finding_ids": {**ids, "minItems": 1}},
+                                    "required": ["text", "finding_ids"],
+                                },
+                            },
+                        },
+                        "required": ["heading", "claim", "support"],
+                    },
+                    "minItems": 1,
+                },
+                "conflicts": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"text": {"type": "string"}, "finding_ids": {**ids, "minItems": 2}},
+                        "required": ["text", "finding_ids"],
+                    },
+                },
+                "gaps": {"type": "array", "items": {"type": "string"}},
+                "timeline": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"label": {"type": "string"}, "finding_ids": {**ids, "minItems": 1}},
+                        "required": ["label", "finding_ids"],
+                    },
+                },
+            },
+            "required": ["bottom_line", "sections", "conflicts", "gaps", "timeline"],
+        },
+    }
 
 
 # --- Chat: ad-hoc Q&A over an entity's retrieved reports -------------------------------

@@ -160,16 +160,22 @@ def request_with_retries(
                 {"role": "assistant", "content": response.content},
                 {
                     "role": "user",
+                    # Every tool_use block in the assistant turn needs a result, or the API
+                    # rejects the retry with a 400 -- and the model can emit the forced tool
+                    # more than once in a single response. The first is the one we parsed.
                     "content": [
                         {
                             "type": "tool_result",
-                            "tool_use_id": tool_use.id,
+                            "tool_use_id": block.id,
                             "content": (
                                 f"Your input did not match the required schema:\n{exc}\n"
                                 f"Call {tool['name']} again with corrected input."
+                                if block is tool_use
+                                else f"Ignored: call {tool['name']} exactly once."
                             ),
                             "is_error": True,
                         }
+                        for block in tool_use_blocks
                     ],
                 },
             ]

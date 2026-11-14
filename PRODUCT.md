@@ -48,19 +48,28 @@ An analyst's session: enter a group name, optional aliases, one or more indicato
 (a name plus a description of what counts as evidence), and a required search
 timeframe (a relative preset or an explicit date range) into the web app's search
 form. Submitting kicks off a background pipeline run: Tavily search -> ingest ->
-relevance triage -> extraction -> verification -> an indicator-level roll-up
-summary. The analyst then works an Overview screen (stats, one card per indicator
-with a synthesized summary sentence, a list of the source reports returned) and a
-Findings screen (filterable by verification status, indicator, and the analyst's own
-review status), opening a Report view per finding that highlights the exact quote in
-the original article and lets the analyst mark it confirmed/dismissed with a note
-before moving to the next finding. A Screening screen lists every retrieved report -- including
-the ones the model excluded -- with its reasoning, and lets the analyst send a wrongly excluded
-report back through the pipeline. An analyst can also upload their own report files
-(.pdf/.txt/.md) alongside a Tavily search. A session ends with exporting the
-reviewed results as CSVs (one row per finding, plus two relevance-summary files) for
-further analysis outside the tool. The same workflow exists as a CLI
-(`triage init/search/ingest/run/export/status`) for scripting or non-web use.
+relevance triage -> (by default) a pause for the analyst's review -> extraction ->
+verification -> an indicator-level roll-up summary. The pause exists so the analyst
+sees what the model judged relevant, and why, before the pipeline spends its two
+costliest passes (extraction, verification) on it -- a master-detail screen (report
+list left, reading pane right) that reuses the Screening screen's own row data and
+"Ask the model"/"Include anyway" actions, ending in a "Continue" the analyst clicks
+when satisfied. A per-search checkbox on the form skips the pause for an analyst who'd
+rather the run go straight through, as it always used to. The analyst then works an
+Overview screen (stats, one card per indicator with a synthesized summary sentence, a
+list of the source reports returned) and a Findings screen (filterable by
+verification status, indicator, and the analyst's own review status), opening a
+Report view per finding that highlights the exact quote in the original article and
+lets the analyst mark it confirmed/dismissed with a note before moving to the next
+finding. A Screening screen lists every retrieved report -- including the ones the
+model excluded -- with its reasoning, and lets the analyst send a wrongly excluded
+report back through the pipeline (the same mechanism the pre-continue review pause
+uses). An analyst can also upload their own report files (.pdf/.txt/.md) alongside a
+Tavily search. A session ends with exporting the reviewed results as CSVs (one row
+per finding, plus two relevance-summary files) for further analysis outside the tool.
+The same workflow exists as a CLI (`triage init/search/ingest/run/export/status`) for
+scripting or non-web use -- there, running stages one at a time (`ingest`,
+`relevance`, `extract`, `verify`) is the equivalent of the web app's review pause.
 
 ## Capabilities and Constraints
 
@@ -78,7 +87,10 @@ further analysis outside the tool. The same workflow exists as a CLI
 - Background pipeline runs execute on an in-memory job registry (daemon threads),
   polled by the frontend -- appropriate for one local analyst at a time, not a
   durable multi-user queue. Only one run per project at a time: a second search or
-  upload for a project that's already running is refused (HTTP 409).
+  upload for a project that's already running is refused (HTTP 409). A run paused for
+  the analyst's relevance review frees that slot immediately -- it isn't "running"
+  while waiting on a person -- so a Screening-style recheck or the eventual "Continue"
+  isn't blocked behind its own pause.
 - Requires `ANTHROPIC_API_KEY` and `TAVILY_API_KEY` per local install; no built-in
   auth, accounts, or multi-tenant data separation, by design (see Users).
 - Indicator names must be identifier-safe (letters/digits/underscore) at the config

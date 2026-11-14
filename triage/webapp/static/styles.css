@@ -96,6 +96,12 @@ input, textarea { font-family: inherit; }
 .sidebar-entity-row.active .sidebar-entity-meta { color: var(--ledger-cream); opacity: 0.75; }
 .sidebar-entity-name { font-size: 14px; font-weight: 600; color: var(--ink); }
 .sidebar-entity-meta { font-size: 12px; color: var(--ink-faint); }
+.sidebar-entity-running-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 999px; margin-right: 5px;
+  background: var(--accent); animation: skeleton-pulse 1.6s ease-in-out infinite;
+}
+.sidebar-entity-row.active .sidebar-entity-running-dot { background: var(--ledger-cream); }
+@media (prefers-reduced-motion: reduce) { .sidebar-entity-running-dot { animation: none; opacity: 0.85; } }
 .sidebar-entity-expand { width: 26px; height: 26px; margin-top: 6px; flex-shrink: 0; }
 .sidebar-run-history { padding: 6px 12px 10px 12px; display: flex; flex-direction: column; gap: 10px; }
 .sidebar-run-row { border-left: 2px solid var(--border); padding-left: 10px; }
@@ -137,6 +143,7 @@ input, textarea { font-family: inherit; }
 .results-tab.active, .results-tab.active:hover { background: var(--accent); color: #fff; }
 
 .page { flex: 1; padding: 40px 40px 80px; max-width: 1180px; width: 100%; margin: 0 auto; }
+.page.wide { max-width: 1760px; }
 .page.narrow { max-width: 720px; display: flex; justify-content: center; padding-top: 56px; }
 
 label.field-label {
@@ -169,7 +176,10 @@ textarea { font-size: 14px; line-height: 1.5; resize: vertical; }
 
 .section-label { margin: 0 0 12px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-muted); }
 
-.card-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; margin-bottom: 28px; }
+/* auto-fill instead of a hardcoded 2 columns -- scales from 1 indicator to 20 without
+   forcing a tall, cramped stack; 320px keeps the AI summary sentence readable even as
+   more columns fit at wider page widths. */
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; margin-bottom: 28px; }
 .indicator-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 18px; cursor: pointer; }
 .indicator-card:hover { background: var(--surface-alt); }
 .indicator-card .name { margin: 0 0 10px; font-weight: 700; font-size: 17px; }
@@ -177,15 +187,6 @@ textarea { font-size: 14px; line-height: 1.5; resize: vertical; }
 .indicator-card .stats { margin: 0 0 6px; font-size: 13px; color: var(--ink-muted); }
 .indicator-card .reviewed { margin: 0; font-size: 12px; color: var(--ink-faint); }
 
-.source-list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); margin-bottom: 28px; }
-.source-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 18px; border-bottom: 1px solid var(--border-soft); cursor: pointer; }
-.source-row:last-child { border-bottom: none; }
-.source-row:hover { background: var(--surface-alt); }
-.source-row .outlet { margin: 0 0 3px; font-size: 14px; font-weight: 600; }
-.source-row .title { margin: 0; font-size: 13px; color: var(--ink-muted); }
-.source-row .meta { text-align: right; white-space: nowrap; font-size: 12px; color: var(--ink-faint); }
-.source-row.done .outlet, .source-row.done .title { color: var(--ink-faint); }
-.source-row .source-flagged { margin: 3px 0 0; font-weight: 600; color: var(--overstated-fg); }
 
 /* One header row per report in the Findings table when sorted "By report". Not a
    click target itself -- the button inside it opens the report. */
@@ -241,6 +242,50 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 }
 .progressive-banner:hover { background: var(--border-soft); }
 
+/* --- Job status bar: one prominent, reusable "a run is in progress" display, replacing
+   what used to be scattered plain-text status lines (see renderJobStatusBar). --------- */
+.job-status-bar {
+  background: var(--surface-alt); border: 1px solid var(--border); border-radius: 6px;
+  padding: 14px 16px; margin-bottom: 16px;
+}
+.job-status-bar-clickable { cursor: pointer; }
+.job-status-bar-clickable:hover { background: var(--border-soft); }
+.job-stage-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.job-stage-chip {
+  display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.03em; background: var(--surface); color: var(--ink-faint);
+  border: 1px solid var(--border-soft);
+}
+.job-stage-chip.done { color: var(--ink-muted); }
+.job-stage-chip.current { background: var(--accent); color: #fff; border-color: var(--accent); }
+.job-progress-track { height: 6px; border-radius: 999px; background: var(--border-soft); overflow: hidden; margin-bottom: 8px; }
+.job-progress-fill { height: 100%; width: 0; background: var(--accent); border-radius: 999px; transition: width 0.4s ease; }
+/* No {done,total} yet for this stage (searching/ingesting/summarizing never report
+   one) -- a full-width pulsing fill rather than a bar frozen at 0%, so the bar never
+   implies a precision the data doesn't have. Reuses the skeleton shimmer exactly
+   (same keyframe, same reduced-motion override) rather than inventing a second one. */
+.job-progress-indeterminate .job-progress-fill { width: 100%; animation: skeleton-pulse 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .job-progress-indeterminate .job-progress-fill { animation: none; opacity: 0.6; } }
+.job-status-caption { margin: 0; font-size: 13px; color: var(--ink-muted); }
+.job-status-cta { margin: 8px 0 0; font-size: 13px; font-weight: 600; color: var(--accent); }
+
+/* Floating instance (see render()): fixed above the page instead of inline in any one
+   view, so it stays on screen through scrolling and navigation alike. One of three
+   places (with the toast and the off-canvas sidebar drawer) that gets the Flat
+   Reading Room Rule's shadow exception, reused rather than inventing a new elevation
+   value, because this is exactly that "temporary, above the page" case. */
+.job-status-float {
+  /* Clears the topbar plus every view's own top-right action row (Search criteria /
+     Export results on the results view) -- those sit roughly 105-150px down, not just
+     the ~68px-tall topbar alone, so a smaller offset here overlaps live buttons rather
+     than passive content underneath. */
+  position: fixed; top: 160px; right: 24px; width: 320px; z-index: 15;
+  box-shadow: 0 8px 20px rgba(36,31,24,0.25); margin-bottom: 0;
+}
+@media (max-width: 720px) {
+  .job-status-float { top: auto; bottom: 16px; left: 16px; right: 16px; width: auto; }
+}
+
 .bulk-bar {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
   background: var(--surface-alt); border: 1px solid var(--border); border-radius: 6px;
@@ -261,7 +306,7 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 .error-banner { background: var(--dismissed-bg); color: var(--dismissed-fg); border-radius: 6px; padding: 10px 14px; font-size: 14px; margin-bottom: 16px; }
 .warning-banner { background: var(--overstated-bg); color: var(--overstated-fg); border-radius: 6px; padding: 10px 14px; font-size: 14px; line-height: 1.5; margin-bottom: 20px; }
 
-.chat-panel { display: flex; flex-direction: column; height: calc(100vh - 320px); min-height: 360px; }
+.chat-panel { display: flex; flex-direction: column; height: calc(100vh - 320px); min-height: 360px; max-width: 860px; margin: 0 auto; }
 .chat-messages {
   flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
@@ -271,7 +316,7 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 .chat-row { display: flex; }
 .chat-row-user { justify-content: flex-end; }
 .chat-row-assistant { justify-content: flex-start; }
-.chat-bubble { max-width: 72%; padding: 10px 14px; border-radius: 10px; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.chat-bubble { max-width: 85%; padding: 10px 14px; border-radius: 10px; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
 .chat-bubble-user { background: var(--accent); color: #fff; white-space: pre-wrap; }
 .chat-bubble-assistant { background: var(--surface-alt); color: var(--ink); }
 /* Rendered Markdown inside an assistant reply (see chatRenderBlocks). */
@@ -349,7 +394,6 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 }
 
 /* --- Overview: pointer to the Screening tab ------------------------------------------- */
-.section-sub { margin: -6px 0 12px; font-size: 13px; color: var(--ink-muted); }
 .link-btn { background: none; border: none; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
 
 /* --- Screening tab: every retrieved report and what screening decided about it -------- */
@@ -357,7 +401,6 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 .screening-chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .chip-count { opacity: 0.7; font-weight: 400; margin-left: 2px; }
 .screening-note { margin: 0 0 16px; max-width: 760px; font-size: 13px; line-height: 1.55; color: var(--ink-muted); }
-.screening-progress { margin: 0 0 16px; padding: 10px 14px; border-radius: 6px; background: var(--surface-alt); font-size: 13px; color: var(--ink-muted); }
 .screening-indicators { margin: 10px 0 0; padding: 12px 16px; border: 1px solid var(--border-soft); border-radius: 6px; background: var(--surface); font-size: 13px; }
 .screening-indicators dt { font-weight: 600; margin-top: 8px; }
 .screening-indicators dt:first-child { margin-top: 0; }
@@ -386,7 +429,427 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 .screening-mentions { width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: 13px; }
 .screening-mentions th, .screening-mentions td { text-align: left; vertical-align: top; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--border-soft); }
 .screening-mentions th { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-faint); }
+
+/* Narrow-column stand-in for .screening-mentions (the review gate's list) -- a card
+   per entity instead of a 4-column table, so a long "reason" line doesn't cram against
+   near-empty entity/mentioned/indicator columns. */
+.screening-mentions-compact { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.screening-mention-card { padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 6px; background: var(--surface); }
+.screening-mention-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 13px; }
+.screening-mention-warn { color: var(--overstated-fg); }
 @media (max-width: 720px) {
   .screening-row-head { flex-direction: column; }
   .screening-row-side { flex-direction: row; align-items: center; flex-wrap: wrap; }
 }
+
+/* --- Review gate: master-detail so a report opens without leaving the list -------- */
+.review-gate-grid { display: grid; grid-template-columns: 380px 1fr; gap: 24px; align-items: start; margin-bottom: 8px; }
+.review-gate-list { position: sticky; top: 24px; max-height: calc(100vh - 48px); overflow-y: auto; }
+.screening-row.active { background: var(--surface-alt); }
+/* Sticky AND height-capped, matching the list -- without a cap, a long article makes
+   this whole box (nav buttons included) scroll away with the page, which is exactly
+   the "have to scroll back to the top to click Next" problem. The nav bar sits outside
+   the inner scroll area so it's always visible; only the article body scrolls. */
+.review-gate-reader {
+  position: sticky; top: 24px; max-height: calc(100vh - 48px);
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px;
+}
+.review-gate-reader-empty { align-items: center; justify-content: center; text-align: center; }
+.review-gate-reader-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; flex-shrink: 0; }
+.review-gate-reader-position { font-size: 12px; color: var(--ink-muted); }
+.review-gate-reader-nav-buttons { display: flex; gap: 4px; }
+.review-gate-reader-body { overflow-y: auto; min-height: 0; }
+/* The list column (380px) is too narrow for the wide layout's side-by-side title-block
+   + status-column arrangement -- it just strands the pill against empty space. Stack
+   everything and float the pill/tags above the title instead, same shape the ≤720px
+   breakpoint already uses for the (wide) Screening tab, just applied here regardless
+   of viewport width since it's the column that's narrow, not necessarily the screen. */
+.review-gate-list .screening-row-head { flex-direction: column; }
+.review-gate-list .screening-row-side {
+  flex-direction: row; align-items: center; flex-wrap: wrap; order: -1; margin-bottom: 6px;
+}
+.review-gate-list .screening-title-open { cursor: pointer; }
+.review-gate-list .screening-title-open:hover { text-decoration: underline; }
+@media (max-width: 900px) {
+  .review-gate-grid { grid-template-columns: 1fr; }
+  .review-gate-list, .review-gate-reader { position: static; max-height: none; }
+}
+
+/* ---------- overview: indicator tabs + the report as a memo ---------- */
+
+.ind-strip { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 32px; }
+.ind-tab {
+  display: flex; flex-direction: column; gap: 3px; align-items: flex-start; text-align: left;
+  min-width: 170px; padding: 12px 16px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; cursor: pointer; font: inherit; color: var(--ink);
+}
+.ind-tab:hover { background: var(--surface-alt); }
+.ind-tab.active, .ind-tab.active:hover { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); background: var(--surface); }
+.ind-tab .ind-name { font-weight: 700; font-size: 15px; }
+.ind-tab .ind-meta { font-size: 12px; color: var(--ink-muted); }
+.ind-tab .ind-badge { margin-top: 4px; font-size: 12px; }
+.ind-none { color: var(--ink-faint); }
+.ind-stale { color: var(--overstated-fg); font-size: 11px; font-weight: 600; margin-left: 4px; }
+
+/* The report as a dashboard. Panels on the cream page, serif for anything read closely, small
+   sans-serif for labels and apparatus. Layout follows the width of the container (the sidebar
+   takes a variable share of the window), not the window. */
+.dash { container-type: inline-size; font-family: 'Source Serif 4', Georgia, serif; color: var(--ink); padding-bottom: 40px; }
+
+.dash-header { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; padding-top: 14px; border-top: 4px solid var(--accent); margin-bottom: 22px; }
+.memo-kicker { margin: 0 0 8px; font: 600 11px/1 'IBM Plex Sans', system-ui, sans-serif; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); }
+.dash-title { margin: 0 0 6px; font-size: 34px; line-height: 1.1; font-weight: 700; letter-spacing: -0.01em; }
+.memo-dek { margin: 0; font-size: 16px; line-height: 1.45; color: var(--ink-muted); max-width: 640px; }
+.dash-actions { text-align: right; flex-shrink: 0; font: 400 12px/1.4 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink-muted); }
+.dash-actions p { margin: 0 0 8px; }
+.dash-actions .secondary-btn, .dash-actions .primary-btn { padding: 6px 12px; font-size: 12px; white-space: nowrap; margin-left: 6px; }
+
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px 22px; min-width: 0; }
+.panel-label { margin: 0 0 12px; display: flex; align-items: center; gap: 12px; font: 600 11px/1 'IBM Plex Sans', system-ui, sans-serif; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-muted); }
+.memo-note { margin: 0 0 12px; font: 400 12.5px/1.5 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink-muted); }
+
+.hero { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 20px; margin-bottom: 20px; align-items: stretch; }
+.hero-lede { border-top: 3px solid var(--accent); }
+.lede-text { margin: 0 0 6px; font-size: 19.5px; line-height: 1.55; }
+
+.stats { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border-soft); font-family: 'IBM Plex Sans', system-ui, sans-serif; }
+.stat { display: flex; flex-direction: column; gap: 2px; }
+.stat-n { font: 700 24px/1 'Source Serif 4', Georgia, serif; color: var(--accent); }
+.stat-l { font-size: 11.5px; color: var(--ink-muted); }
+.stat-wide { flex: 1; min-width: 150px; }
+.hero-lede { display: flex; flex-direction: column; }
+.hero-lede .stats { margin-top: auto; }
+.tally-bar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; gap: 2px; margin-top: 6px; }
+.tally-seg { display: block; min-width: 5px; }
+.conf-fill-high { background: var(--accent); } .conf-fill-medium { background: #7C8BA6; } .conf-fill-low { background: #C9CFDA; }
+
+.card-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 20px; margin-bottom: 20px; align-items: stretch; }
+.claim-card { display: flex; flex-direction: column; }
+.card-h { margin: 0 0 8px; font-size: 19px; line-height: 1.25; font-weight: 700; }
+.card-p { margin: 0 0 10px; font-size: 16.5px; line-height: 1.65; }
+
+.memo-bullets { list-style: none; margin: 8px 0 0; padding: 0; }
+.memo-bullets li { position: relative; padding-left: 18px; margin-bottom: 8px; font-size: 14.5px; line-height: 1.55; color: #3C352B; }
+.memo-bullets li::before { content: ''; position: absolute; left: 3px; top: 0.62em; width: 5px; height: 5px; background: var(--accent); }
+
+/* Confidence: text + a three-bar meter in the accent navy, never color alone and never the
+   sage/amber/red of a verdict. Clicking the tag says why. */
+.conf-bars { display: inline-flex; gap: 2px; align-items: flex-end; height: 11px; }
+.conf-bars i { display: block; width: 3px; border-radius: 1px; background: var(--border); }
+.conf-bars i:nth-child(1) { height: 4px; } .conf-bars i:nth-child(2) { height: 7px; } .conf-bars i:nth-child(3) { height: 11px; }
+.conf-high .conf-bars i, .conf-medium .conf-bars i:nth-child(-n+2), .conf-low .conf-bars i:nth-child(1) { background: var(--accent); }
+.conf { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--accent); }
+.conf-low { color: var(--ink-muted); }
+.conf-tag { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font: 600 11px/1 'IBM Plex Sans', system-ui, sans-serif; letter-spacing: 0.02em; text-transform: none; color: var(--accent); border-bottom: 1px dotted transparent; }
+.conf-tag.conf-low { color: var(--ink-muted); }
+.conf-tag:hover { border-bottom-color: currentColor; }
+.conf-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.conf-hint { font-weight: 400; color: var(--ink-faint); }
+.conf-hint::before { content: '\00b7'; margin-right: 6px; }
+.conf-tag:hover .conf-hint { color: var(--ink-muted); }
+/* The confidence line closes a card: pinned to its bottom edge so it lines up across a row. */
+.conf-foot { margin-top: auto; padding-top: 14px; }
+.claim-card .conf-foot { border-top: 1px solid var(--border-soft); margin-top: auto; }
+.claim-card .memo-bullets { margin-bottom: 14px; }
+.conf-foot-hero { margin-top: 6px; padding-top: 0; }
+.conf-foot .why { margin: 0 0 10px; }
+.why { margin: 0 0 10px; padding-left: 12px; border-left: 2px solid var(--border); font: 400 12.5px/1.55 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink-muted); }
+.why strong { color: var(--overstated-fg); font-weight: 600; }
+.why-basis { display: block; margin-top: 3px; color: var(--ink-faint); }
+
+/* Superscript source numbers: the only thing printed beside each claim. */
+.cites { line-height: 0; margin-left: 2px; }
+.cite { all: unset; cursor: pointer; font: 600 10.5px/1 'IBM Plex Sans', system-ui, sans-serif; color: var(--accent); padding: 0 2px; border-radius: 2px; }
+.cite:hover { text-decoration: underline; }
+.cite:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cite.open { background: var(--highlight); }
+.cite-sep { font: 400 10.5px/1 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink-faint); }
+
+.src-note { margin: 4px 0 10px; padding: 10px 12px; background: var(--ledger-cream); border: 1px solid var(--border-soft); border-radius: 4px; font-family: 'IBM Plex Sans', system-ui, sans-serif; }
+.src-note-meta { margin: 0 0 4px; font-size: 12px; color: var(--ink-muted); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.src-note-num { display: inline-block; min-width: 18px; text-align: center; font-weight: 600; color: var(--accent); }
+.src-note-quote { margin: 0 0 4px; font: italic 400 14px/1.5 'Source Serif 4', Georgia, serif; color: var(--ink); }
+.src-note .status-pill { font-size: 11px; padding: 2px 8px; }
+
+/* Chronology: a scaled time axis with numbered dots, and the keyed list that goes with it. */
+.chrono-graph { display: block; width: 100%; height: auto; margin: 0 0 8px; overflow: visible; }
+.cg-axis { stroke: var(--border); stroke-width: 2; }
+.cg-stem { stroke: var(--border); stroke-width: 1; }
+.cg-dot { fill: var(--accent); }
+.cg-n { fill: #fff; font: 600 10px 'IBM Plex Sans', system-ui, sans-serif; }
+.cg-tick { fill: var(--ink-muted); font: 400 11px 'IBM Plex Sans', system-ui, sans-serif; }
+.chrono-list { list-style: none; margin: 0; padding: 0; }
+.chrono-list li { display: grid; grid-template-columns: 20px 74px 1fr; gap: 8px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--border-soft); }
+.tl-n { display: inline-block; width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 50%; background: var(--accent); color: #fff; font: 600 10px/18px 'IBM Plex Sans', system-ui, sans-serif; }
+.tl-n.none { background: var(--border); color: var(--ink-muted); }
+.tl-date { font: 600 12px/1.5 'IBM Plex Sans', system-ui, sans-serif; color: var(--accent); }
+.tl-label { font-size: 14.5px; line-height: 1.45; }
+
+.sources-panel { margin-bottom: 0; }
+.sources { list-style: none; margin: 0 0 12px; padding: 0; columns: 2 320px; column-gap: 32px; font: 400 12.5px/1.45 'IBM Plex Sans', system-ui, sans-serif; }
+.sources li { display: grid; grid-template-columns: 22px 1fr; gap: 6px; padding: 5px 0; break-inside: avoid; }
+.src-n { font-weight: 600; color: var(--accent); }
+.src-body { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; min-width: 0; }
+.src-link { all: unset; cursor: pointer; font-weight: 600; color: var(--ink); text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 3px; }
+.src-link:hover { text-decoration-color: var(--accent); }
+.src-date { color: var(--ink-faint); white-space: nowrap; }
+.src-title { flex-basis: 100%; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unused { list-style: none; margin: 10px 0 0; padding: 0; font: 400 13px/1.5 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink-muted); }
+.unused li { padding: 5px 0; border-bottom: 1px solid var(--border-soft); }
+.unused .status-pill { font-size: 11px; padding: 2px 8px; margin-right: 4px; }
+
+@container (max-width: 760px) {
+  .hero { grid-template-columns: 1fr; }
+  .dash-header { flex-direction: column; align-items: flex-start; }
+  .dash-actions { text-align: left; }
+  .dash-title { font-size: 28px; }
+}
+
+/* ---------- findings: report list + reading pane ---------- */
+
+.split-wrap { container: split / inline-size; }
+.split {
+  display: grid; grid-template-columns: clamp(340px, 26cqw, 460px) minmax(0, 1fr);
+  --split-h: calc(100vh - 262px); height: var(--split-h); min-height: 560px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+}
+
+/* left: the report list */
+.list-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--ledger-cream); border-right: 1px solid var(--border); }
+.rl-filters { padding: 12px 14px 10px; border-bottom: 1px solid var(--border); background: var(--ledger-cream); }
+.rl-search { width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--border); border-radius: 4px; background: #fff; margin-bottom: 8px; }
+.rl-selects { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; }
+.rl-sel { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rl-sel span { font: 600 10px/1 'IBM Plex Sans', system-ui, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-faint); }
+.rl-sel select { width: 100%; padding: 5px 6px; font: 400 12.5px 'IBM Plex Sans', system-ui, sans-serif; border: 1px solid var(--border); border-radius: 4px; background: #fff; color: var(--ink); }
+.rl-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--ink-muted); }
+.rl-add { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-weight: 600; color: var(--accent); }
+.rl-add svg { width: 13px; height: 13px; }
+.rl-add.disabled { opacity: 0.5; cursor: default; }
+.rl-auto { width: 100%; margin-top: 8px; padding: 6px 10px; font-size: 12px; }
+
+.rl-rows { flex: 1; min-height: 0; overflow-y: auto; }
+.rl-empty { padding: 24px 16px; font-size: 13px; color: var(--ink-muted); text-align: center; }
+.rl-row {
+  all: unset; box-sizing: border-box; display: block; width: 100%; cursor: pointer; position: relative;
+  padding: 11px 14px 11px 22px; border-bottom: 1px solid var(--border-soft);
+}
+.rl-row::before { content: ''; position: absolute; left: 9px; top: 17px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.rl-row.done::before { background: transparent; border: 1.5px solid var(--border); width: 6px; height: 6px; }
+.rl-row:hover { background: #fff; }
+.rl-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rl-row.active, .rl-row.active:hover { background: #fff; box-shadow: inset 3px 0 0 var(--accent); }
+.rl-top { display: flex; justify-content: space-between; gap: 8px; font: 600 12px/1.3 'IBM Plex Sans', system-ui, sans-serif; }
+.rl-outlet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rl-date { flex-shrink: 0; font-weight: 400; color: var(--ink-faint); }
+.rl-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 3px 0 5px; font: 600 14.5px/1.35 'Source Serif 4', Georgia, serif; }
+.rl-row.done .rl-title { font-weight: 400; color: var(--ink-muted); }
+.rl-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; font: 400 11.5px/1.4 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink-muted); }
+.rl-inds { flex-basis: 100%; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-flag { color: var(--overstated-fg); font-weight: 600; }
+.rl-done { color: var(--confirmed-fg); display: inline-flex; align-items: center; gap: 3px; }
+.rl-done svg { width: 11px; height: 11px; }
+
+/* right: the reading pane */
+.reading-pane { overflow-y: auto; min-width: 0; min-height: 0; position: relative; background: var(--surface); container: pane / inline-size; }
+.rp-pad { padding: 28px; }
+.rp-empty { padding: 72px 36px; text-align: center; color: var(--ink-muted); font-size: 14px; line-height: 1.6; }
+.rp-empty-title { margin: 0 0 6px; font: 700 20px 'Source Serif 4', Georgia, serif; color: var(--ink); }
+.rp-keys { margin-top: 18px; font-size: 12.5px; }
+
+/* Narrow pane (the default): the headline, then the findings docked above the text. */
+.rp-layout { display: flex; flex-direction: column; }
+.rp-main { display: contents; }
+.rp-head { order: 1; padding: 22px 28px 14px; }
+.rp-article { order: 3; padding: 22px 28px 28px; max-width: 760px; }
+.rp-end { order: 4; padding: 0 28px 64px; max-width: 760px; }
+.rp-rail { order: 2; position: sticky; top: 0; z-index: 3; background: var(--surface); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 8px 28px 10px; box-shadow: 0 8px 12px -10px rgba(36, 31, 24, 0.35); max-height: 56vh; overflow-y: auto; }
+
+.rp-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; font: 400 12.5px/1.4 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink-muted); margin-bottom: 8px; }
+.rp-outlet { font-weight: 600; color: var(--ink); }
+.rp-link { color: var(--accent); }
+.rp-bulk { padding: 5px 10px; font-size: 12px; }
+.rp-bulk-meta { margin-left: auto; }
+.rp-back { display: none; padding: 0 6px 0 0; font-size: 12.5px; }
+.rp-title { margin: 0; font-size: 22px; line-height: 1.28; font-weight: 700; }
+
+.rp-rail-head { position: absolute; top: 8px; right: 28px; display: flex; align-items: center; gap: 8px; }
+.rp-rail-title, .rp-progress, .rp-rail-foot { display: none; }
+.rp-nav { margin-left: auto; display: inline-flex; gap: 4px; }
+.rp-nav .icon-btn { width: 28px; height: 28px; }
+.rp-nav .icon-btn:disabled { opacity: 0.35; cursor: default; }
+.rp-list { list-style: none; margin: 0; padding: 0 84px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.rp-item { display: contents; }
+.rp-tab { all: unset; order: 1; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 4px; border: 1px solid var(--border); border-radius: 999px; background: #fff; font: 500 12px/1.4 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink); }
+.rp-tab:hover { background: var(--surface-alt); }
+.rp-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.rp-tab.active, .rp-tab.active:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+.rp-tab-n { display: inline-block; min-width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 50%; background: var(--surface-alt); color: var(--accent); font-size: 10.5px; font-weight: 700; }
+.rp-tab.active .rp-tab-n { background: #fff; }
+.rp-tab-text { display: inline-flex; align-items: center; }
+.rp-tab:not(.active) .rp-tab-name, .rp-tab-snippet { display: none; }
+.rp-tab-name { font-weight: 600; }
+.rt-dot { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 14px; height: 14px; border-radius: 50%; font: 700 10px/1 'IBM Plex Sans', sans-serif; }
+.rt-dot svg { width: 9px; height: 9px; stroke-width: 3.5; }
+.rt-open { border: 1.5px solid var(--ink-faint); }
+.rt-flag { background: var(--overstated-bg); color: var(--overstated-fg); border: 1px solid var(--overstated-fg); }
+.rt-confirmed { background: var(--confirmed-bg); color: var(--confirmed-fg); }
+.rt-dismissed { background: var(--dismissed-bg); color: var(--dismissed-fg); }
+.rp-tab.active .rt-open { border-color: #fff; }
+
+.rp-card { order: 2; flex: 0 0 calc(100% + 84px); margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 22px; align-items: start; }
+.rp-assess { margin: 0 0 8px; font: 400 16px/1.5 'Source Serif 4', Georgia, serif; }
+.rp-flags { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font: 400 12px/1.4 'IBM Plex Sans', system-ui, sans-serif; }
+.rp-ground-ok { color: var(--supported-fg); } .rp-ground-warn { color: var(--overstated-fg); } .rp-ground-bad { color: var(--dismissed-fg); }
+.rp-note { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--border-soft); font: 400 12.5px/1.5 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink-muted); }
+.rp-note-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.rp-card-act textarea { width: 100%; padding: 6px 8px; margin-bottom: 8px; font-size: 12.5px; background: var(--ledger-cream); resize: vertical; }
+.rv-btns { display: flex; gap: 6px; }
+.rv-btn { all: unset; box-sizing: border-box; flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px; padding: 8px 6px; font: 600 12px/1.2 'IBM Plex Sans', system-ui, sans-serif; border: 1px solid var(--accent); border-radius: 4px; cursor: pointer; text-align: center; }
+.rv-btn svg { width: 13px; height: 13px; flex-shrink: 0; }
+.rv-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rv-confirm { background: var(--accent); color: #fff; }
+.rv-confirm.active { background: var(--confirmed-bg); color: var(--confirmed-fg); border-color: var(--confirmed-fg); }
+.rv-dismiss { background: #fff; color: var(--accent); }
+.rv-dismiss.active { background: var(--dismissed-bg); color: var(--dismissed-fg); border-color: var(--dismissed-fg); }
+.rv-btn .key-hint { margin-left: 2px; }
+
+/* the article, with every finding's quote marked */
+.rp-article mark.q { background: rgba(252, 233, 168, 0.5); color: inherit; padding: 0 1px; border-bottom: 1px dotted #b39a45; border-radius: 2px; cursor: pointer; }
+.rp-article mark.q:hover { background: rgba(252, 233, 168, 0.85); }
+.rp-article mark.q.active { background: var(--highlight); border-bottom: 2px solid #d4a914; }
+.rp-article mark.q-confirmed { border-bottom-color: var(--confirmed-fg); }
+.rp-article mark.q-dismissed { background: rgba(181, 36, 36, 0.08); border-bottom-color: var(--dismissed-fg); }
+.rp-article p.frag { margin: 0 0 8px; font: 500 12.5px/1.45 'IBM Plex Sans', system-ui, sans-serif; letter-spacing: 0.01em; color: var(--ink-faint); }
+.rp-article.no-marks mark.q { background: none; border-bottom: 0; cursor: text; }
+.rp-article.no-marks sup.qn { display: none; }
+sup.qn { margin: 0 1px 0 2px; font: 700 10px/1 'IBM Plex Sans', system-ui, sans-serif; color: var(--accent); }
+
+.rp-end { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; padding-top: 18px; border-top: 1px solid var(--border-soft); font: 400 12.5px/1.4 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink-faint); }
+.rp-end .secondary-btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+
+/* ---------- findings grouped by indicator ---------- */
+
+.rp-count { display: inline-block; margin-left: 4px; min-width: 17px; padding: 0 5px; border-radius: 999px; background: var(--surface-alt); color: var(--ink-muted); font: 600 10.5px/16px 'IBM Plex Sans', system-ui, sans-serif; text-align: center; }
+.rp-tab.active .rp-count { background: rgba(255, 255, 255, 0.25); color: #fff; }
+
+.gp-points { list-style: none; margin: 0; padding: 0; }
+.gp-point { padding: 9px 0 10px; border-top: 1px solid var(--border-soft); }
+.gp-point:first-child { border-top: 0; padding-top: 0; }
+.gp-point.focus { box-shadow: -10px 0 0 -7px var(--highlight), -10px 0 0 -6px #d4a914; }
+.gp-row { display: flex; align-items: flex-start; gap: 8px; }
+.gp-assess { flex: 1; min-width: 0; margin: 0; font: 400 15px/1.45 'Source Serif 4', Georgia, serif; }
+.gp-confirmed .gp-assess { color: var(--ink-muted); }
+.gp-dismissed .gp-assess { color: var(--ink-faint); text-decoration: line-through; text-decoration-color: var(--border); }
+.gp-decide { display: inline-flex; gap: 4px; flex-shrink: 0; }
+.gp-btn { all: unset; box-sizing: border-box; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 50%; background: #fff; color: var(--ink-faint); cursor: pointer; }
+.gp-btn svg { width: 12px; height: 12px; }
+.gp-btn:hover { border-color: var(--accent); color: var(--accent); }
+.gp-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.gp-ok.on { background: var(--confirmed-bg); border-color: var(--confirmed-fg); color: var(--confirmed-fg); }
+.gp-no.on { background: var(--dismissed-bg); border-color: var(--dismissed-fg); color: var(--dismissed-fg); }
+.gp-quote { margin: 5px 0 5px; font: italic 400 13px/1.45 'Source Serif 4', Georgia, serif; color: var(--ink-muted); }
+.gp-usernote { margin: 6px 0 0; font: 400 12px/1.45 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink-muted); }
+.gp-point .rp-flags { margin-top: 2px; }
+
+.rp-article mark.q.focus { box-shadow: 0 0 0 2px rgba(212, 169, 20, 0.55); }
+.rp-tab:not(.active) .rp-count { display: none; }
+
+/* Wide pane: the text gets its own column, headline first, and the findings sit beside it as
+   a rail that stays in view while the text scrolls -- the margin-note layout the original
+   report reader used. Each finding is a row (number, indicator, a line of what it says); the
+   open one expands to its full card with the decision buttons. */
+@container pane (min-width: 940px) {
+  .rp-layout { display: grid; grid-template-columns: minmax(0, 1fr) 372px; align-items: start; }
+  .rp-main { display: block; min-width: 0; padding: 0 16px 0 40px; }
+  .rp-head { padding: 32px 0 8px; }
+  .rp-title { font-size: 32px; line-height: 1.18; letter-spacing: -0.005em; }
+  .rp-article { padding: 14px 0 28px; max-width: 700px; }
+  .rp-end { padding: 18px 0 72px; max-width: 700px; }
+  .rp-bulk-meta { display: none; }
+
+  .rp-rail { position: sticky; top: 14px; margin: 14px 20px 20px 0; max-height: calc(var(--split-h) - 34px); overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--ledger-cream); padding: 10px; box-shadow: none; }
+  .rp-rail-head { position: static; padding: 2px 4px 8px; }
+  .rp-rail-title { display: inline; font: 600 11px/1 'IBM Plex Sans', system-ui, sans-serif; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-muted); }
+  .rp-progress { display: inline; font: 400 12px/1 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink-faint); }
+  .rp-rail-foot { display: block; padding-top: 4px; }
+  .rp-rail-foot .rp-bulk { width: 100%; }
+
+  .rp-list { display: block; padding: 0; }
+  .rp-item { display: block; margin-bottom: 6px; background: #fff; border: 1px solid var(--border-soft); border-radius: 6px; }
+  .rp-item.active { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+  .rp-tab, .rp-tab.active { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 9px 11px; border: 0; border-radius: 0; background: transparent; color: var(--ink); }
+  .rp-tab:hover { background: var(--surface-alt); }
+  .rp-tab.active:hover { background: transparent; }
+  .rp-tab.active .rp-tab-n { background: var(--accent); color: #fff; }
+  .rp-tab-text { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 2px; align-items: stretch; }
+  .rp-tab:not(.active) .rp-tab-name, .rp-tab-name { display: block; font: 600 12px/1.4 'IBM Plex Sans', system-ui, sans-serif; }
+  .rp-tab-snippet { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font: 400 13px/1.4 'Source Serif 4', Georgia, serif; color: var(--ink-muted); }
+  .rp-tab .rt-dot { margin-top: 2px; }
+  .rp-tab:not(.active) .rp-count { display: inline-block; }
+
+  .rp-card { display: block; margin-top: 0; padding: 0 12px 12px 14px; }
+  .rp-assess { font-size: 15px; }
+  /* a card can hold several findings and run taller than the rail: keep the decision in reach */
+  .rp-card-act { position: sticky; bottom: 0; z-index: 1; margin: 10px -12px -12px -14px; padding: 10px 12px 12px 14px; background: #fff; border-top: 1px solid var(--border-soft); box-shadow: 0 -10px 10px -10px rgba(36, 31, 24, 0.25); border-radius: 0 0 6px 6px; }
+  .rp-note-clamp { -webkit-line-clamp: 4; }
+}
+
+/* narrow container: the list and the pane take turns instead of sharing the screen */
+@container split (max-width: 860px) {
+  .split { grid-template-columns: 1fr; height: auto; min-height: 0; border: 0; background: transparent; overflow: visible; }
+  .split .list-pane { border: 1px solid var(--border); border-radius: 8px; }
+  .split .rl-rows { max-height: 70vh; }
+  .split .reading-pane { display: none; border: 1px solid var(--border); border-radius: 8px; }
+  .split.has-active .list-pane { display: none; }
+  .split.has-active .reading-pane { display: block; overflow: visible; }
+  .rp-back { display: inline-flex; }
+  .rp-card { grid-template-columns: 1fr; gap: 12px; }
+  .rp-bulk-meta { margin-left: 0; }
+  .rp-title { font-size: 20px; }
+  .rp-head { padding: 16px 16px 10px; }
+  .rp-rail { padding: 8px 16px 10px; }
+  .rp-rail-head { right: 16px; }
+  .rp-article { padding: 16px 16px 24px; }
+  .rp-end { padding: 0 16px 48px; }
+  .rp-note-clamp { display: block; -webkit-line-clamp: unset; overflow: visible; }
+}
+
+/* ---------- findings: reports that weren't used / overview coverage ---------- */
+
+.rl-scope { display: flex; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: #fff; }
+.rl-scope-btn { all: unset; box-sizing: border-box; flex: 1; text-align: center; padding: 7px 8px; cursor: pointer; font: 600 12px/1.2 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink-muted); }
+.rl-scope-btn + .rl-scope-btn { border-left: 1px solid var(--border); }
+.rl-scope-btn:hover { background: var(--surface-alt); }
+.rl-scope-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rl-scope-btn.active, .rl-scope-btn.active:hover { background: var(--accent); color: #fff; }
+.rl-scope-n { margin-left: 4px; font-weight: 400; opacity: 0.8; }
+.rl-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.rl-chips .chip { padding: 4px 10px; font-size: 12px; }
+
+.rl-row.nu::before { background: transparent; border: 1.5px solid var(--border); width: 6px; height: 6px; }
+.rl-row.nu .rl-meta { align-items: center; }
+.rl-row.nu .nu-reason { flex-basis: 100%; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-style: italic; color: var(--ink-faint); }
+
+/* the card that takes the findings rail's place for a report that wasn't used */
+.nu-card { padding: 4px 4px 8px; font-family: 'IBM Plex Sans', system-ui, sans-serif; }
+.nu-status { margin: 0 0 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.nu-lead { margin: 0 0 10px; font-size: 13px; line-height: 1.55; color: var(--ink-muted); }
+.nu-quote { margin: 0 0 12px; padding: 2px 0 2px 12px; border-left: 3px solid var(--border); font: italic 400 14.5px/1.5 'Source Serif 4', Georgia, serif; color: var(--ink); }
+.nu-card .screening-detail { margin: 0 0 14px; padding: 0; border: 0; background: none; font-size: 12.5px; }
+.nu-card .nu-act { width: 100%; }
+.nu-help { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: var(--ink-faint); }
+
+/* Overview: coverage, the last thing on the page */
+.coverage { margin-top: 44px; padding-top: 18px; border-top: 1px solid var(--border); max-width: 980px; }
+.cov-line { margin: 0 0 6px; font-size: 14px; color: var(--ink-muted); }
+.cov-sub { margin: 0 0 6px; font-size: 12.5px; color: var(--ink-faint); }
+.cov-note { margin: 14px 0 0; padding: 14px 16px; border: 1px solid var(--border); border-left: 4px solid var(--ink-faint); border-radius: 6px; background: var(--surface); }
+.cov-warn { border-left-color: var(--overstated-fg); background: #FFFBF3; }
+.cov-text { margin: 0 0 4px; font-size: 14px; font-weight: 600; line-height: 1.45; }
+.cov-detail { margin: 0 0 10px; font-size: 13px; line-height: 1.5; color: var(--ink-muted); }
+.cov-items { list-style: none; margin: 0 0 12px; padding: 0; font-size: 13px; }
+.cov-items li { padding: 3px 0; }
+.cov-n { margin-left: 6px; color: var(--ink-faint); }
+.cov-actions { display: flex; gap: 8px; flex-wrap: wrap; }

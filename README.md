@@ -116,13 +116,18 @@ This step spends real API credits, so use a throwaway example:
 
 1. In the web form, enter a test group name (e.g. "Test Group"), one indicator (a
    short name plus a description of what counts as evidence for it), and a timeframe
-   (e.g. "week").
-2. Submit and watch the background job move through search -> ingest -> triage ->
-   extract -> verify.
-3. On the Overview screen, check the per-indicator summary card.
-4. On the Findings screen, open one finding's Report view and confirm the quote is
+   (e.g. "week"). Leave "Review what the model judges relevant before extracting
+   findings" checked (it's on by default).
+2. Submit and watch the background job move through search -> ingest -> relevance
+   triage, then stop: the app pauses on a review screen listing every retrieved
+   report and what the model judged relevant, before spending any extraction or
+   verification calls.
+3. Click a report to read it in the pane on the right; click "Continue" once you're
+   satisfied, and watch the job move on through extraction -> verification -> summary.
+4. On the Overview screen, check the per-indicator summary card.
+5. On the Findings screen, open one finding's Report view and confirm the quote is
    highlighted in the source text; try marking it confirmed/dismissed with a note.
-5. Export the CSV zip from the Overview screen and open it to confirm it looks right.
+6. Export the CSV zip from the Overview screen and open it to confirm it looks right.
 
 If that works end to end, Triage is confirmed working on the new machine.
 
@@ -262,6 +267,20 @@ timeframe, and submit. Each submitted group gets its own project directory
 (auto-created under `--projects-dir`, same layout as `triage init`) -- you never see
 or manage "projects" directly, just search by group name again to update it.
 
+**Review before extracting.** By default, a search stops right after relevance triage
+-- before extraction or verification, the two more expensive AI passes -- so you can
+see what the model judged relevant (and why) before spending those calls on it. The
+review screen is a report list on the left and a reading pane on the right: click a
+title (or "Read report") to open a report inline without losing your place in the
+list, and use the arrows in the reading pane to step through reports one at a time.
+"Ask the model" and "Include anyway" work the same as on the Screening tab (see
+below) if you want to correct something before continuing. Click "Continue" to send
+whatever's currently judged relevant on to extraction; anything you didn't act on
+stays exactly as it was -- readable and recoverable from the Screening tab later, never
+lost. Uncheck "Review what the model judges relevant before extracting findings" on
+the search form if you'd rather the whole pipeline just run straight through, the way
+it always used to.
+
 The results screens mirror the CSV columns above -- an overview with a roll-up
 summary per indicator (a small extra AI call synthesizing that indicator's findings,
 hedged the same way the pipeline hedges everything else), a filterable findings
@@ -378,6 +397,11 @@ once after setup or after changing the prompts:
   or `--max-concurrency` on the CLI, and lower it if you hit rate limits).
 - Reruns skip documents already processed at each stage, so an interrupted run (or
   Ctrl-C) can just be restarted -- use `--force` to reprocess everything instead.
+- In the web app, the default review-before-continuing pause (see "Review before
+  extracting" above) doesn't reduce relevance calls -- every retrieved report still
+  gets one -- but it's the checkpoint before extraction and verification, the two
+  priciest stages, so catching an obviously-irrelevant report there (rather than after
+  the fact on the Screening tab) means those calls never happen for it.
 - Once you've confirmed/dismissed some findings, `triage score` shows how well the
   pipeline's verdicts matched your decisions (see "Checking accuracy" above). What
   isn't built yet is scoring against a hand-labeled sample of *documents*, which is
