@@ -23,5 +23,5 @@ model:
 # Off by default: every report goes to the model for its relevance call. Set to true to skip
 # the call for any report whose text lacks the entity's name or an alias word for word --
 # cheaper on very large batches, but it misses variant spellings ("Hezbollah" for
-# "Lebanese Hezbollah"). Skipped reports are always listed on the web app's Screening tab.
+# "Lebanese Hezbollah"). Skipped reports are always listed under "Not used" on the web app's Findings tab.
 # keyword_prefilter: false

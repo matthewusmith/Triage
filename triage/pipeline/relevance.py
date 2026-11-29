@@ -11,7 +11,7 @@ unmatched report but is blunt -- it needs the name or an alias verbatim, so a re
 that says "Hezbollah" when the entity is "Lebanese Hezbollah" is skipped even though
 it's plainly on-topic. Hence off by default. When on, it is a routing decision, not a
 hard skip: the fast-path result is a normal, visible relevance_verdicts row
-(verdict_source='scan_fastpath') shown on the Screening tab, which "Ask the model" (or
+(verdict_source='scan_fastpath') listed under "Not used" in the web app, which "Ask the model" (or
 `--force`) sends through the full LLM path -- never a silent drop, per PRODUCT.md's
 "never hide a flagged finding" principle.
 """
@@ -48,7 +48,7 @@ def run_relevance_pass(
     document_ids: list[int] | None = None,
 ) -> RunSummary:
     """document_ids: judge exactly these reports, replacing any verdict they already
-    have (the Screening tab's "Ask the model"). Overrides force/limit, and bypasses the
+    have (the web app's "Ask the model"). Overrides force/limit, and bypasses the
     keyword pre-filter -- asking the model about a report the pre-filter skipped must
     actually ask the model."""
     summary = RunSummary()

@@ -10,7 +10,7 @@ function esc(s) {
 
 // Fallback for an indicator slug with no entry in the current project's indicator list
 // -- e.g. a report judged against an indicator since renamed or removed (see the
-// "stale verdict" flag on the Screening tab). Mirrors prettify_indicator_name in
+// "stale verdict" flag on a report that wasn't used). Mirrors prettify_indicator_name in
 // triage/webapp/projects.py so a stale chip still reads as a label ("Financial
 // health"), not a raw config identifier ("financial_health").
 function prettifyIndicatorSlug(slug) {
@@ -229,16 +229,15 @@ var state = {
   expandedProjectSlug: null,
   expandedRuns: null,
   sidebarOpen: false,
-  // Screening tab: what happened to every retrieved report (see /screening). Loaded when
-  // the tab is opened; `screeningFilter` is an outcome or 'all'; `screeningExpanded`
-  // maps document id -> true for rows showing their full per-entity reasoning.
+  // What happened to every retrieved report (see /screening): feeds the Findings tab's
+  // "Not used" list and the pre-continue review gate. `screeningFilter` is the gate's
+  // outcome chip ('all' or an outcome); `screeningExpanded` maps document id -> true for
+  // gate rows showing their full per-entity reasoning.
   screening: null,
   screeningError: null,
   screeningFilter: 'all',
   screeningExpanded: {},
-  screeningIndicatorsOpen: false,
   screeningBusy: false,
-  screeningScrollY: null,
   // The pre-continue review gate's reading pane: which report (by document id) is
   // currently open on the right, alongside the list on the left. Separate from
   // activeDocument/reportError's other user (renderDocumentView), which those two
@@ -569,7 +568,6 @@ function selectProject(slug) {
   state.screeningError = null;
   state.screeningFilter = 'all';
   state.screeningExpanded = {};
-  state.screeningIndicatorsOpen = false;
   state.screeningBusy = false;
   state.reviewActiveDocId = null;
   state.statusFilter = 'all';
@@ -1346,7 +1344,7 @@ function selectReport(docId) {
   loadReportPane(docId, null);
 }
 
-// A link from elsewhere (Overview evidence, Screening) may point at a report the current
+// A link from elsewhere (a cited quote on the Overview) may point at a report the current
 // filters hide; show it by clearing them rather than opening a pane that isn't in the list.
 function ensureListHas(docId) {
   var has = function () { return !!listItem(docId); };
@@ -2076,7 +2074,7 @@ function renderUnusedBody() {
         (r.included_by_analyst ? ' <span class="screening-tag">Included by you</span>' : '') + '</p>' +
       '<p class="nu-lead">' + esc(SCREENING_EXPLAINERS[r.outcome] || '') + '</p>' +
       (r.outcome === 'not_relevant' && r.reason && !r.mentions.length ? '<p class="nu-quote">“' + esc(r.reason) + '”</p>' : '') +
-      renderScreeningDetail(r, indicatorName, s, true) +
+      renderScreeningDetail(r, indicatorName, s) +
       action +
     '</div>';
   }
@@ -2332,8 +2330,6 @@ function bindFindingsEvents(q, qa) {
   if (marksBtn) marksBtn.onclick = function () { state.hideMarks = !state.hideMarks; render(); };
   var nextReportBtn = q('#btn-next-report');
   if (nextReportBtn) nextReportBtn.onclick = function () { selectReport(+nextReportBtn.dataset.docId); };
-  var jump = q('#btn-jump-to-quote');
-  if (jump) jump.onclick = function () { state.pendingScroll = { quote: true }; applyPendingScroll(); };
   var back = q('#btn-rp-back');
   if (back) back.onclick = closePane;
 }
@@ -2363,7 +2359,6 @@ var SCREENING_OUTCOMES = {
 var SCREENING_ORDER = ['skipped', 'not_relevant', 'unjudged', 'unreadable', 'no_findings', 'used'];
 
 var SCREENING_EXPLAINERS = {
-  all: 'Every report Triage retrieved for this entity, what it decided about each, and why. Reports that most need a look are listed first.',
   skipped: 'The keyword pre-filter found neither the entity name nor any alias, word for word, in these reports, so the model was never asked about them. A variant spelling (“Hezbollah” for “Lebanese Hezbollah”) is the usual cause — worth a look.',
   not_relevant: 'The model read each of these and judged that it doesn’t discuss any of your indicators for the entity. Its reasoning is shown; if you disagree, include the report and it will be sent through extraction.',
   unjudged: 'These readable reports have no verdict yet — a run may still be going, or the model call for them failed.',
@@ -2396,17 +2391,16 @@ function screeningSourceLine(r) {
   return 'No verdict recorded.';
 }
 
-function renderScreeningDetail(r, indicatorName, s, compact) {
+// The per-entity reasoning behind a verdict, as a stacked card per entity -- both places
+// that show it (a review gate row's details, a "Not used" report's rail) are narrow columns.
+function renderScreeningDetail(r, indicatorName, s) {
   var parts = [];
   if (r.outcome === 'skipped') {
     var looked = s.entities.map(function (e) {
       return '<strong>' + esc(e.name) + '</strong>' + (e.aliases.length ? ' (aliases: ' + e.aliases.map(esc).join(', ') + ')' : ' (no aliases listed)');
     }).join('; ');
     parts.push('<p class="screening-detail-line">The pre-filter looked for, word for word: ' + looked + '.</p>');
-  } else if (r.mentions.length && compact) {
-    // The 4-column table reads fine at full page width but crams the long "reason"
-    // column against near-empty entity/mentioned/indicator columns in the review
-    // gate's narrow list -- a stacked card per entity uses the width evenly instead.
+  } else if (r.mentions.length) {
     parts.push('<div class="screening-mentions-compact">' + r.mentions.map(function (m) {
       var touchedList = m.indicators_touched.length
         ? m.indicators_touched.map(function (i) { return esc(indicatorName[i] || prettifyIndicatorSlug(i)); }).join(', ') : 'None';
@@ -2420,13 +2414,6 @@ function renderScreeningDetail(r, indicatorName, s, compact) {
         warn +
       '</div>';
     }).join('') + '</div>');
-  } else if (r.mentions.length) {
-    parts.push('<table class="screening-mentions"><thead><tr><th>Entity</th><th>Mentioned</th><th>Indicators touched</th><th>The model’s reason</th></tr></thead><tbody>' +
-      r.mentions.map(function (m) {
-        return '<tr><td>' + esc(m.entity) + '</td><td>' + (m.mentioned ? 'Yes' : 'No') + '</td>' +
-          '<td>' + (m.indicators_touched.length ? m.indicators_touched.map(function (i) { return esc(indicatorName[i] || prettifyIndicatorSlug(i)); }).join(', ') : 'None') + '</td>' +
-          '<td>' + esc(m.reason) + (m.scan_disagreement ? ' <span class="screening-tag screening-tag-warn">Name found in the text, but the model said it wasn’t mentioned</span>' : '') + '</td></tr>';
-      }).join('') + '</tbody></table>');
   }
   parts.push('<p class="screening-detail-line">' + esc(screeningSourceLine(r)) + '</p>');
   if (r.stale) {
@@ -2435,14 +2422,13 @@ function renderScreeningDetail(r, indicatorName, s, compact) {
   return '<div class="screening-detail">' + parts.join('') + '</div>';
 }
 
+// One row of the pre-continue review gate's report list.
 function renderScreeningRow(r, indicatorName, s) {
   var o = SCREENING_OUTCOMES[r.outcome];
   var expanded = !!state.screeningExpanded[r.document_id];
   var busy = state.screeningBusy || isJobActive(state.projectSlug);
-  // Only meaningful in the pre-continue review gate, where a row's report can be open
-  // in the reading pane alongside the list -- the retrospective Screening tab never
-  // sets reviewActiveDocId, so this is always false there.
-  var active = state.view === 'review' && r.document_id === state.reviewActiveDocId;
+  // The row whose report is open in the gate's reading pane.
+  var active = r.document_id === state.reviewActiveDocId;
 
   var tags = '';
   if (r.included_by_analyst) tags += '<span class="screening-tag">Included by you</span>';
@@ -2462,9 +2448,6 @@ function renderScreeningRow(r, indicatorName, s) {
   var meta = [r.outlet, r.published, r.origin === 'upload' ? 'Uploaded by you' : ''].filter(Boolean).map(esc).join(' &middot; ');
 
   var actions = '<button type="button" class="ghost-btn screening-read" data-doc-id="' + r.document_id + '">Read report</button>';
-  if (r.finding_count) {
-    actions += '<button type="button" class="ghost-btn screening-review" data-doc-id="' + r.document_id + '">Review findings →</button>';
-  }
   if (r.action === 'ask_model') {
     actions += '<button type="button" class="secondary-btn screening-recheck" data-action="ask_model" data-doc-id="' + r.document_id + '"' + (busy ? ' disabled' : '') + '>Ask the model</button>';
   } else if (r.action === 'include') {
@@ -2485,15 +2468,15 @@ function renderScreeningRow(r, indicatorName, s) {
       '<button type="button" class="ghost-btn screening-toggle" data-doc-id="' + r.document_id + '" aria-expanded="' + expanded + '">' +
         (expanded ? 'Hide details' : 'Show details') + '</button>' +
     '</div>' +
-    (expanded ? renderScreeningDetail(r, indicatorName, s, state.view === 'review') : '') +
+    (expanded ? renderScreeningDetail(r, indicatorName, s) : '') +
   '</div>';
 }
 
 /* ---------- review gate: relevance is done, review before extraction runs ---------- */
 
-// The same filter state (state.screeningFilter) the retrospective Screening tab uses,
-// applied to the currently loaded screening data -- shared by the row list and the
-// reading pane's Prev/Next so they agree on what "next report" means.
+// The gate's outcome filter (state.screeningFilter) applied to the currently loaded
+// screening data -- shared by the row list and the reading pane's Prev/Next so they
+// agree on what "next report" means.
 function reviewFilteredReports() {
   var s = state.screening;
   if (!s) return [];
@@ -2903,7 +2886,7 @@ function submitSearch() {
         return;
       }
       Promise.all([loadOverview(), loadProjects()]).then(function () {
-        // If the analyst already jumped ahead via the progressive-results banner,
+        // If the analyst already jumped ahead via the job-status panel ("review while this finishes"),
         // don't yank them back to Overview -- just let the data refresh quietly.
         if (state.view === 'search') {
           state.view = 'results';
@@ -2921,7 +2904,7 @@ function submitSearch() {
 }
 
 // The pre-continue review gate: relevance is done, extraction hasn't started. Loads
-// the same screening data the (retrospective) Screening tab uses, then either shows
+// the same screening data the Findings tab's "Not used" list uses, then either shows
 // it for review or -- if there's nothing to review, e.g. every result was too short to
 // keep -- just continues straight on rather than presenting an empty gate.
 function enterReviewGate() {
@@ -3004,7 +2987,7 @@ function pollJob(jobId, slug, onDone) {
         state.screeningBusy = false;
         var message = job.error || 'The search failed.';
         // submitError only ever renders on the search screen -- but the analyst may
-        // have already followed the progressive-results banner into the results view
+        // have already followed the job-status panel into the results view
         // before this run failed. A failed run is itself a flagged finding and must
         // stay visible regardless of which screen they're on, so it also goes to the
         // toast, which renders on every view.
@@ -3123,8 +3106,7 @@ function clearChat() {
   }).catch(function (err) { state.toast = err.message; render(); });
 }
 
-// Opens a report's full text (from a chat citation or the Screening tab); Back returns to
-// whichever results tab you came from.
+// Opens a report's full text from a chat citation; Back returns to the results.
 function openDocument(documentId) {
   var slug = state.projectSlug;
   state.activeDocument = null;
@@ -3323,9 +3305,8 @@ function bindEvents() {
         render();
       };
     });
-    // Opens inline in the reading pane on the right -- the list here stays put, unlike
-    // the retrospective Screening tab's "Read report", which navigates away. The title
-    // itself is clickable too, not just the button.
+    // Opens inline in the reading pane on the right, so the list here stays put. The
+    // title itself is clickable too, not just the button.
     qa('.screening-read, .screening-title-open').forEach(function (el) {
       el.onclick = function () { openReviewDocument(+el.dataset.docId); };
     });

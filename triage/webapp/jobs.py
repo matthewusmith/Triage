@@ -154,7 +154,7 @@ def start_continue_job(project_dir: Path) -> str:
 
 
 def start_recheck_job(project_dir: Path, action: str, document_ids: list[int]) -> str:
-    """Screening tab re-check: `action` is screening.ASK_MODEL (run relevance on exactly
+    """"Ask the model" / "Include anyway" re-check: `action` is screening.ASK_MODEL (run relevance on exactly
     these reports) or screening.INCLUDE (override a "not relevant" verdict), followed by
     extraction / verification / summaries for whatever that unlocked."""
     job_id = _new_job(project_dir)
@@ -288,7 +288,7 @@ def _run_process(
     recheck: tuple[str, list[int]] | None = None,
     stop_after_relevance: bool = False,
 ) -> None:
-    """recheck: (action, document_ids) from the Screening tab. Only the relevance step
+    """recheck: (action, document_ids) from "Ask the model" / "Include anyway". Only the relevance step
     differs -- everything downstream (extraction, verification, summaries, and the
     failure reporting) is the normal pipeline, which picks up whatever now needs work.
 

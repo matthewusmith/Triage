@@ -1,5 +1,5 @@
 """What happened to each retrieved report during screening -- one definition, shared by the
-Screening tab's rows, its funnel counts, and the checks on which re-check actions apply.
+web app's "Not used" list and review gate, their funnel counts, and the checks on which re-check actions apply.
 
 Pure functions over a row from TriageStore.screening_rows(); no database or file access.
 """

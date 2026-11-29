@@ -124,9 +124,11 @@ more conventional pair (green / red) reports what the analyst personally decided
 confidence reads as part of the page's quiet palette; a human's own decision reads
 with the immediacy of a checkmark or an X.
 
-Nothing in the system currently uses shadows except one element built to visually
-float above the page rather than sit on it: the toast notification. Everything else
-— cards, tables, panels, buttons — is flat, bounded only by a 1px hairline border.
+Shadows are reserved for elements built to float above the page rather than sit on
+it: the toast, the open sidebar drawer, the search-criteria modal and the floating
+job-status panel (see Elevation & Depth for the full list, including a few
+scroll-edge shadows in the Findings reading pane). Everything else — cards, tables,
+panels, buttons — is flat, bounded only by a 1px hairline border.
 
 **Key Characteristics:**
 - Warm cream paper background, serif reading type, sans-serif structural chrome
@@ -143,8 +145,8 @@ accent, and two separate status-color families that never share a role.
 ### Primary
 - **Ledger Navy** (`#2B3A55`): the one accent color. Wordmark, links, the single
   primary button per screen, active-filter text on hover-free chips, focus outline.
-- **Ledger Navy Deep** (`#1F2C43`): link hover only; not yet extended to button hover
-  (see Do's and Don'ts).
+- **Ledger Navy Deep** (`#1F2C43`): the hover state of the primary button and of
+  ghost buttons.
 
 ### Neutral
 - **Reading Room Cream** (`#FAF6EF`): the page background — the "paper" the rest of
@@ -160,7 +162,8 @@ accent, and two separate status-color families that never share a role.
 - **Folder Tan** (`#E3DACB`): the standard 1px container border (cards, tables,
   panels, the tab strip).
 - **Paper Fold** (`#EFE9DA`): a softer internal divider — table row rules, the
-  hairline between sections inside the report margin note.
+  borders of finding rows inside the Findings rail, the rule above a claim card's
+  confidence line.
 - **Deep Folder Tan** (`#D9CFBC`): a slightly darker tan reserved specifically for
   form-field borders (text inputs, date inputs), keeping fields visually distinct
   from container borders even though both are "tan."
@@ -169,7 +172,9 @@ accent, and two separate status-color families that never share a role.
 - **Pencil Faint** (`#A69C8B`): tertiary text — placeholders, fine print, an
   unreviewed finding's neutral dot.
 - **Highlighter Yellow** (`#FCE9A8`): exactly one job — the background behind a
-  quoted passage in the report reader, standing in for a highlighter pen on paper.
+  finding's quoted passage in the Findings reading pane, standing in for a
+  highlighter pen on paper (and the matching marker beside the focused finding in
+  the rail).
 
 ### Status pair 1 — what the pipeline concluded
 - **Verified Sage** (`#2F6B4F` on `#E7F1EA` wash): `verification_status: supported`.
@@ -210,16 +215,19 @@ small and often uppercase so it never competes with the reading type.
 ### Hierarchy
 - **Headline** (700, 32–34px, 1.2 line-height, serif): the page's one big title per
   screen — "Start a new search," a tracked group's name on the Overview.
-- **Title** (700, 22–28px, 1.2–1.3, serif): the wordmark, and a report's own
-  headline in the reader view.
+- **Title** (700, 20–34px, 1.1–1.3, serif): the wordmark, an indicator report's
+  title on the Overview, and a report's own headline in the Findings reading pane
+  (32px in a wide pane, 20px in a narrow one).
 - **Body — Serif** (400, 16–17px, 1.6–1.75): reading content — report paragraphs,
   a finding's assessment. Report paragraphs run at the wider end (17px/1.75) since
   they're the longest continuous reading in the product.
 - **Body — Sans** (400–600, 13–15px, 1.4–1.5): UI text, buttons, form inputs, table
   cells, filter labels.
-- **Label** (600, 11–13px, uppercase, 0.03–0.05em letter-spacing): section headers
-  ("By indicator," "Reports returned"), field labels, micro-headers inside the
-  margin note ("Triage finding," "Your review"). This is the system's only
+- **Label** (600, 10–13px, uppercase, 0.04–0.1em letter-spacing): panel labels on
+  the Overview ("Bottom line," "Chronology," "Sources," "Coverage"), the indicator
+  report's kicker, form field labels ("Group," "Indicators," "Timeframe"), the
+  small labels over the Findings list's filters ("Indicator," "Fact-check,"
+  "Review," "Sort"), and the rail header ("Findings"). This is the system's only
   uppercase type; it always pairs with wide letter-spacing to stay legible that
   small.
 
@@ -232,28 +240,45 @@ a count, a filename) is sans. Neither font stands in for the other.
 ## Layout
 
 A persistent `260px` Sidebar occupies the far left edge on every screen (search,
-results, report reader) — see Navigation below. To its right, a single-column page
-(`max-width: 1760px` for the results screens, whose Overview dashboard and Findings
-split view use the width; `1180px` for other pages; centered within the remaining width); the search form narrows further to `720px` since it's one column of form
-fields. Page padding is `40px` horizontal on desktop, dropping to `24px 16px` under
-`720px` width, where the findings table collapses from a table to stacked blocks,
-the report's two-column grid (`1fr` reading column + `320px` margin note) collapses
-to one column, and the Sidebar itself collapses from a permanent column into an
-off-canvas drawer (see Elevation & Depth) opened via a topbar menu icon-button — an
-explicit, accepted consequence of the Topbar now spanning the main-content column
-rather than the full window edge-to-edge on desktop, since the Sidebar occupies the
-far-left edge instead.
+results, review gate, plain report view) — see Navigation below. To its right, a
+single-column page (`max-width: 1760px` for the results screens, whose Overview
+dashboard and Findings split view use the width; `1180px` for other pages; centered
+within the remaining width); the search form narrows further to `720px` since it's
+one column of form fields. Page padding is `40px` horizontal on desktop, dropping to
+`24px 16px` under `720px` width, where the Sidebar collapses from a permanent column
+into an off-canvas drawer (see Elevation & Depth) opened via a topbar menu
+icon-button — an explicit, accepted consequence of the Topbar spanning the
+main-content column rather than the full window edge-to-edge on desktop, since the
+Sidebar occupies the far-left edge instead.
+
+The Findings tab is a mail-client split view: one bordered `8px` box, fixed to the
+viewport's height, holding a report list (`clamp(340px, 26cqw, 460px)`, Ledger Cream)
+and a reading pane (Card White), each scrolling on its own. Its breakpoints are
+container queries, not viewport ones, because the Sidebar takes a variable share of
+the window:
+
+- **Reading pane at least `940px` wide:** a two-column grid of the article
+  (`max-width: 700px`) and a sticky `372px` rail of findings beside it — the
+  margin-note idea of the original report reader.
+- **Narrower pane:** the rail docks above the article as a sticky bar, so the
+  decision buttons stay in reach while the text scrolls under it.
+- **Split view narrower than `860px`:** the list and the pane take turns rather than
+  share the screen — opening a report hides the list, and a "← Reports" button (or
+  Escape) brings it back.
+
+The Overview's indicator report uses a container query too (below `760px` its
+two-panel hero and header stack to one column), and its claim cards sit in an
+auto-fitting grid of columns at least `440px` wide.
 
 The review gate (the pause after relevance triage, before extraction, where the
-analyst confirms what the model judged relevant) uses a second, distinct two-column
-pattern from the report reader's: a `380px 1fr` grid (`24px` gap) of report list and
-reading pane, both `position: sticky; top: 24px` **and** height-capped at
-`calc(100vh - 48px)` with their own internal scroll, rather than the reader's single
-sticky margin note beside an unbounded-height main column. The difference is
-deliberate — the report reader's reading column is the thing being read, so letting
-it (and the page) scroll naturally is correct; the review gate's reading pane is
-scratch space for skimming one report at a time while stepping through a list, so
-both panels stay pinned in the viewport and only their own contents scroll. Below
+analyst confirms what the model judged relevant) uses a simpler master-detail
+pattern than the Findings split view: two separate bordered boxes in a `380px 1fr`
+grid (`24px` gap), a report list and a plain reading pane (no highlights, no rail),
+both `position: sticky; top: 24px` **and** height-capped at `calc(100vh - 48px)`
+with their own internal scroll. The reading pane is scratch space for skimming one
+report at a time while stepping through a list, so both panels stay pinned in the
+viewport and only their own contents scroll; the pane's previous/next bar sits
+outside its scroll area so it never scrolls away. Below
 `900px` (not the usual `720px` — this pattern needs more room before stacking reads
 cleanly) it collapses to one column and both panels lose their sticky/height-capped
 behavior, reading top to bottom like the rest of the page.
@@ -262,32 +287,41 @@ Spacing is a loose rhythm anchored at a few repeated values rather than a strict
 scale: `6px` for an icon sitting next to its label inside one control, `8px` between
 sibling chips or buttons in a row, `16px` for grid gaps between cards, `24px` after
 a section header or between a page's title block and its content, and `40px` for
-page-level padding and the gap between the report's reading column and its margin
-note (`48px`). Values outside this anchor set (`12`, `18`, `20`, `28`) show up for
+page-level padding and the reading pane's left margin beside the article. Values outside this anchor set (`12`, `18`, `20`, `28`) show up for
 component-internal padding (card/row padding, table cell padding) rather than
 page-level rhythm.
 
 ## Elevation & Depth
 
 Flat by design. Every structural surface — cards, tables, panels, buttons, the
-sticky margin note — sits at zero elevation, separated from its neighbors only by a
-1px hairline border (Folder Tan or Paper Fold). There is exactly one shadow in the
-entire system.
+wide-pane findings rail — sits at zero elevation, separated from its neighbors only
+by a 1px hairline border (Folder Tan or Paper Fold). One float shadow value is shared
+by everything that sits above the page, and two soft edge shadows mark content
+scrolling under a sticky bar.
 
 ### Shadow Vocabulary
-- **Toast float** (`box-shadow: 0 8px 20px rgba(36,31,24,0.25)`): the transient
-  confirmation toast.
-- **Sidebar drawer float** (same `box-shadow: 0 8px 20px rgba(36,31,24,0.25)` value,
-  reused rather than a new one invented): the Sidebar only takes this on below the
-  `720px` breakpoint, where it becomes an off-canvas drawer instead of a permanent
-  column. At rest (desktop width, permanently docked) it is flat like everything
-  else — the shadow belongs to the *drawer* state specifically, not the Sidebar as
-  a component.
+- **Float** (`box-shadow: 0 8px 20px rgba(36,31,24,0.25)`), one value reused rather
+  than a new one invented each time:
+  - the transient toast;
+  - the Sidebar, only below the `720px` breakpoint, where it becomes an off-canvas
+    drawer. At rest (desktop width, permanently docked) it is flat like everything
+    else — the shadow belongs to the *drawer* state specifically;
+  - the search-criteria modal (over a dark scrim);
+  - the floating job-status panel shown while a run is in progress.
+- **Scroll edge** (a short, soft shadow on one side only): the findings bar docked
+  above the article in a narrow reading pane (`0 8px 12px -10px`), and the decision
+  bar pinned to the bottom of a tall finding card in the wide rail
+  (`0 -10px 10px -10px`). Both say "text is scrolling under this", not "this is
+  raised".
+- **Not elevation:** inset `box-shadow`s draw the `3px` navy selection bar on the
+  active report row, the active indicator tab and the open rail item, and a thin
+  ring marks the focused quote in the article. These are borders drawn with
+  `box-shadow`, not depth.
 
 ### Named Rules
 **The Flat Reading Room Rule.** Nothing at rest gets a shadow. If something needs to
-announce itself as temporary or above the page — a toast, an open drawer, a future
-modal — that is exactly when a shadow is earned; a shadow on a card or a button
+announce itself as temporary or above the page — a toast, an open drawer, a modal,
+the job-status panel — that is exactly when a shadow is earned; a shadow on a card or a button
 would say the paper metaphor doesn't apply to it, which isn't true anywhere yet.
 
 ## Shapes
@@ -296,8 +330,8 @@ Two radius languages, split strictly by what a shape *does*, not what it's made 
 
 - **Containers** (buttons, inputs, the topbar-adjacent tab strip's top corners) use
   a small rectangular radius — `4px` for buttons and inputs, `6px` for the
-  tab strip and toast/error-banner. Cards, tables, panels, and the source list use
-  `8px`.
+  tab strip, toast/error-banner, coverage notes and finding rows in the rail. Cards,
+  tables, panels, indicator tabs and the Findings split view use `8px`.
 - **Tags and status** (filter chips, the alias/timeframe chips, status pills, the
   review-status dot, icon buttons) are always fully rounded (`999px`) — geometry
   itself signals "this behaves like a badge or a toggle," independent of color.
@@ -313,30 +347,47 @@ a pill-shaped card both violate the same rule from opposite directions.
 ### Buttons
 - **Shape:** `4px` radius, matching the input radius.
 - **Primary** (`button-primary`): filled Ledger Navy, white text, `14px 28px`
-  padding, `15px/600` sans label. Exactly one per screen — "Search press
-  reporting →," "Start reviewing →," "Confirm & next." Disabled state drops to
-  `0.5` opacity with `cursor: not-allowed`; no other disabled treatment exists yet.
+  padding, `15px/600` sans label. Meant to be one per screen — "Search press
+  reporting →," "Start reviewing →," "Continue → send N reports to extraction." Hover
+  darkens to Ledger Navy Deep. Disabled state drops to `0.5` opacity with
+  `cursor: not-allowed`; no other disabled treatment exists yet.
+  - *Where the code currently shows more than one:* the Overview can show "Write the
+    report" (or "Regenerate" on a stale report) and a coverage note's "Ask the model
+    about these" beside "Start reviewing →"; a "Not used" report's "Ask the model" /
+    "Include anyway" is primary inside its rail.
+- **Review buttons** (`rv-btn`): the compact `12px/600` pair at the foot of the
+  open finding card in the Findings rail. "Confirm & next" is filled Ledger Navy and
+  "Dismiss & next" is outlined navy; each shows its keyboard key (C / D) in a small
+  key-hint box. A button whose decision already applies to the whole group switches
+  to the Confirmed Green / Dismissed Red wash.
 - **Secondary** (`button-secondary`): white fill, Ledger Navy border and text,
-  `10px 18px` padding — used for the one-off "Export results" action and the
-  "Add" alias button (which overrides its border/text to neutral tan/ink rather
-  than navy, since it's a minor in-form action, not a page-level one).
+  `10px 18px` padding — used for page-level actions that aren't the main one
+  ("Search criteria," "Export results," "Regenerate" on an up-to-date report,
+  "Auto-confirm N high-confidence findings," "Next: <report> →") and the "Add" alias
+  button (which overrides its border/text to neutral tan/ink rather than navy, since
+  it's a minor in-form action, not a page-level one). Hover fills with Card Catalog
+  Tan.
 - **Ghost** (`button-ghost`): no border or fill, Ledger Navy text, `8px 4px`
   padding, always paired with a small inline SVG icon ("← Back to results," "+ Add
   indicator"). This is the system's only always-icon-plus-text button, distinct
   from the Sidebar's "+ New search" action (bordered, `secondary-btn`-style —
   a persistent, page-level action earns a border; an in-flow navigational link
   doesn't).
-- **Icon-only** (`icon-btn`): a circular hit area (currently unsized by CSS beyond
-  the pager's explicit `30px`), no fill, Faded Ink icon color. Used for the report
-  pager's prev/next and for removing an alias/indicator row.
+- **Icon-only** (`icon-btn`): a `28px` circular hit area, no fill, Faded Ink icon
+  color, Card Catalog Tan wash on hover. Used for the rail's previous/next
+  indicator, the review gate reader's previous/next report, the sidebar's history
+  chevrons, closing a modal or notice, and removing an alias/indicator row.
 - **Hover / Focus:** every interactive element gets the same `2px` Ledger Navy
-  focus-visible outline; no button currently has a distinct hover treatment beyond
-  the cursor changing to a pointer (see Do's and Don'ts).
+  focus-visible outline. Hover is a quiet shift: primary and ghost buttons darken
+  to Ledger Navy Deep; secondary buttons, inactive chips, icon buttons and list
+  rows take a Card Catalog Tan (or white) wash.
 
 ### Chips
 - **Style:** full-pill, `1px` Folder Tan border, `7px 14px` padding, `13px` sans
-  text. Used for verification-status filters, indicator filters, review-status
-  filters, and timeframe presets.
+  text. Used for timeframe presets, the review gate's outcome filters, and (at a
+  smaller `4px 10px` / `12px`) the "Not used" list's outcome filters, each with a
+  count. The Findings list's own filters (indicator, fact-check, review, sort) are
+  compact labelled `<select>`s instead, so four of them fit the list pane's width.
 - **State:** inactive = white fill / Worn Ink text / Folder Tan border. Active =
   Worn Ink fill / Ledger Cream text / Worn Ink border — the same "invert to ink"
   treatment every active chip uses, regardless of what it filters.
@@ -349,16 +400,18 @@ a pill-shaped card both violate the same rule from opposite directions.
 - **Background:** Card White on Reading Room Cream page background.
 - **Shadow Strategy:** none (see Elevation & Depth).
 - **Border:** `1px` Folder Tan.
-- **Internal Padding:** `18px` (indicator cards, source rows), `20px` (the report
-  margin note).
+- **Internal Padding:** `20px 22px` (Overview report panels), `12px 16px`
+  (indicator tabs), `14px 16px` (coverage notes).
 
 ### Inputs / Fields
 - **Style:** `1px` Deep Folder Tan border, `4px` radius, `12px 14px` padding,
   `16px` text (the one UI text that runs larger than 14–15px, matching form-field
   conventions over the system's usual small-text density). Fields nested inside a
-  bordered container (the indicator name/description rows, the report's own note
-  field) drop to Ledger Cream background instead of white, so the nesting reads
-  visually.
+  bordered container (the indicator name/description rows, the review note in the
+  open finding card) drop to Ledger Cream background instead of white, so the
+  nesting reads visually. The Findings list's search box and filter selects are a
+  compact exception (`12.5–13px` text, Folder Tan border, white on the Ledger Cream
+  list pane).
 - **Focus:** the global `2px` Ledger Navy outline; no distinct border-color change
   on focus beyond that.
 - **Placeholder:** always Pencil Faint.
@@ -389,8 +442,8 @@ a pill-shaped card both violate the same rule from opposite directions.
     reading treatment, per the Two Voices Rule.
   - Below `720px` the Sidebar becomes an off-canvas drawer (see Elevation & Depth)
     rather than a permanent column.
-- **Results tabs:** a four-item tab strip (Overview / Findings / Screening / Chat)
-  directly under the page header, `6px 6px 0 0` radius (rounded top corners only,
+- **Results tabs:** a three-item tab strip (Overview / Findings / Chat) directly
+  under the page header, `6px 6px 0 0` radius (rounded top corners only,
   flush against the content below), active tab filled Ledger Navy with white text,
   inactive transparent with Faded Ink text, and a Card Catalog Tan hover wash on an
   inactive tab.
@@ -402,17 +455,75 @@ Ledgers Rule for which color family applies. Never rendered as a bare color swat
 without its label.
 
 ### Mention Card
-The Screening tab's "Show details" expansion normally lists per-entity relevance
-reasoning as a table (Entity / Mentioned / Indicators touched / The model's reason)
-— fine at full page width, but a 4-column table in the review gate's `380px` list
-column crams the long reason text into one narrow column against three nearly-empty
-ones. There, the same data renders instead as one small stacked card per entity:
-`8px 10px` padding, `1px` Folder Tan border, `6px` radius, Card White background —
-entity name and a plain (non-color-coded) "Mentioned"/"Not mentioned" chip on one
-line, then indicators touched, then the reason, each its own line at full card
-width. A column-width trigger, not a viewport one, same as the review gate's
-Layout entry above — pick this form whenever the same data needs to render in a
-narrow column, not only inside the review gate specifically.
+Per-entity relevance reasoning (entity, mentioned or not, indicators touched, the
+model's reason) renders as one small stacked card per entity: `8px 10px` padding,
+`1px` Folder Tan border, `6px` radius, Card White background — entity name and a
+plain (non-color-coded) "Mentioned"/"Not mentioned" chip on one line, then
+indicators touched, then the reason, each its own line at full card width. A card
+whose entity name was found in the text but which the model said wasn't mentioned
+adds a Caution Amber line saying so. It appears in both places that show this data,
+and both are narrow columns: a review gate row's "Show details" expansion (the
+`380px` list) and the rail of a "Not used" report in the Findings reading pane.
+(The old standalone Screening tab showed the same data as a 4-column table at full
+page width; that form was removed with the tab.) Use this card form whenever the
+same data needs to render in a narrow column.
+
+### Indicator Tabs
+The Overview's first row: one `8px`-radius Card White button per indicator (at least
+`170px` wide, `12px 16px` padding) holding its name (`15px/700`), finding count, and
+either the report's confidence meter (plus an amber "updated since" when the report is
+stale) or a faint "No report yet". The selected tab keeps its white fill and gains a
+navy border and a `3px` navy inset underline; others take the Card Catalog Tan hover
+wash.
+
+### Indicator Report Panels
+The selected indicator's report reads as a memo laid out as a dashboard: a header
+ruled with a `4px` navy top border (kicker Label in navy, the indicator name in Title
+type, its description beneath), then Card White `.panel`s — a "Bottom line" hero
+(navy `3px` top border, `19.5px` serif lede, a stats row of findings / outlets / claims
+with a stacked confidence tally bar) beside a "Chronology" panel (an SVG time axis of
+numbered dots scaled to the real dates, then the same numbered list as its accessible
+version), claim cards in an auto-fitting grid, "Where sources disagree" and "What the
+reports don't say", and a numbered "Sources" list. Citations are small superscript
+numbers; clicking one opens that finding's quote, outlet, date and verdict pills
+beneath the sentence, with a "Read it in the article →" link.
+
+### Confidence Meter
+A claim's confidence is text plus three rising bars (`3px` wide, `4/7/11px` tall),
+filled in Ledger Navy from the left — one bar for low, two for medium, three for
+high — with the label "High/Medium/Low confidence" in navy (Faded Ink for low). It
+is deliberately navy, not sage/amber or green/red: a confidence level is a third
+question, and must not read as either the pipeline's verdict or the analyst's
+decision (see the Two Ledgers Rule). On a claim it is a button ("why?") that opens
+the model's reason and, if the evidence rules lowered it, by how much and why.
+
+### Report List Rows
+A row in the Findings list pane: outlet and date on one line (sans, small), the
+title (`600`), then the indicators it touches, its finding count and progress ("2 of
+3 indicators reviewed", an amber "N flagged", or a green "✓ Reviewed"). A small navy
+dot marks a report with work left; a hollow tan ring marks one that's done or not
+used. The open row turns white with a `3px` navy inset bar on its left edge. A
+"Not used" row swaps the progress line for its outcome status pill, an "Included by
+you" tag if any, and the reason in faint italics, clamped to two lines.
+
+### Findings Rail
+The findings for the open report, grouped by indicator. Each group is a numbered
+row (navy number in a tan circle — the same number as the superscript after its
+quotes in the article — the indicator name, a two-line serif snippet, and a review
+dot). The open group expands into its card: each finding's serif assessment with a
+small check / cross pair, its quote, its verdict pill and grounding line, the
+fact-check's note, then a sticky decision area (note field and the two review
+buttons). In the article, the open group's quotes are strong Highlighter Yellow
+marks and other groups' are quieter; the focused finding's quote also gets a thin
+gold ring.
+
+### Coverage Notes
+The last section of the Overview, below a hairline rule: a "Coverage" Label, a
+one-line count of retrieved / used / not used reports with a link to the "Not used"
+list, then zero or more notes. A note is a Card White box with a `6px` radius and a
+`4px` left border — Pencil Faint for information, Caution Amber (on a faint amber
+wash) for a warning — holding a bold one-line finding, a muted explanation, an
+optional list of the reports concerned, and its action buttons.
 
 ## Do's and Don'ts
 
@@ -434,8 +545,9 @@ narrow column, not only inside the review gate specifically.
 
 ### Don't:
 - **Don't** add a `box-shadow` to any structural surface (cards, tables, panels,
-  buttons, inputs). The one shadow in the system belongs to the toast, because it
-  is the one element meant to float above the page rather than sit on it.
+  buttons, inputs). The float shadow belongs to elements meant to sit above the
+  page rather than on it (toast, drawer, modal, job-status panel), and the soft
+  scroll-edge shadow only to a sticky bar with text scrolling under it.
 - **Don't** introduce a third font family or a second serif/sans pairing — Source
   Serif 4 and IBM Plex Sans are the whole type system.
 - **Don't** invent a third color family for a new kind of status. Extend one of

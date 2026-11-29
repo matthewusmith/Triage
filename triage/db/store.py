@@ -415,7 +415,7 @@ class TriageStore:
 
     def screening_rows(self) -> list[sqlite3.Row]:
         """One row per stored report with its screening verdict (if any) and how many
-        findings came out of it -- everything the Screening tab needs except the
+        findings came out of it -- everything the "Not used" list and review gate need except the
         per-entity reasoning (see relevance_mentions_by_document)."""
         return self.conn.execute(
             """SELECT d.id AS document_id, d.filename, d.filepath, d.char_count, d.ingestion_status,
