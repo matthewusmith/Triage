@@ -11,6 +11,10 @@ Triage reads your reports, decides which are relevant, extracts evidence-grounde
 findings, and gives you both a queryable database and CSV files you can open directly
 in Excel or Google Sheets.
 
+![Triage in action: an indicator report with a cited quote, reviewing findings in the article, a flagged "overstated" finding, and a report the model left out](docs/triage-demo.gif)
+
+*The group, outlets and articles in this demo are fictional.*
+
 ## How it works
 
 1. **Relevance triage** -- a cheap pass over every document asking "does this mention
