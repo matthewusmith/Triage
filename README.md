@@ -81,7 +81,7 @@ cd Triage
 
 If you're moving Triage onto a network where an older copy is already set up with its
 own integrations (an internal LLM gateway, search API, database, proxy settings),
-don't overwrite that copy -- follow `MIGRATION_PROMPT.md` instead.
+don't overwrite that copy -- merge the new code into it so those integrations are kept.
 
 **2. Create the virtual environment and install dependencies**
 

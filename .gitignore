@@ -20,3 +20,6 @@ __pycache__/
 
 # transfer packages built for moving the app to another machine
 /dist/
+
+# personal notes, kept locally only
+/MIGRATION_PROMPT.md
