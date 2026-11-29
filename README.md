@@ -135,11 +135,15 @@ This step spends real API credits, so use a throwaway example:
    report and what the model judged relevant, before spending any extraction or
    verification calls.
 3. Click a report to read it in the pane on the right; click "Continue" once you're
-   satisfied, and watch the job move on through extraction -> verification -> summary.
-4. On the Overview screen, check the per-indicator summary card.
-5. On the Findings screen, open one finding's Report view and confirm the quote is
-   highlighted in the source text; try marking it confirmed/dismissed with a note.
-6. Export the CSV zip from the Overview screen and open it to confirm it looks right.
+   satisfied, and watch the job move on through extraction -> verification -> dating ->
+   summary.
+4. On the Overview tab, check the indicator's "Quick take" summary. Optionally click
+   "Write the report" (one more AI call) and check that its citations open the right
+   quotes.
+5. On the Findings tab, open a report and confirm each finding's quote is highlighted
+   in the article text; type a note and try Confirm & next or Dismiss & next.
+6. Click "Export results" (beside the entity's name) and open the CSV zip to confirm it
+   looks right.
 
 If that works end to end, Triage is confirmed working on the new machine.
 
@@ -286,47 +290,82 @@ see what the model judged relevant (and why) before spending those calls on it. 
 review screen is a report list on the left and a reading pane on the right: click a
 title (or "Read report") to open a report inline without losing your place in the
 list, and use the arrows in the reading pane to step through reports one at a time.
-"Ask the model" and "Include anyway" work the same as on the Screening tab (see
-below) if you want to correct something before continuing. Click "Continue" to send
-whatever's currently judged relevant on to extraction; anything you didn't act on
-stays exactly as it was -- readable and recoverable from the Screening tab later, never
-lost. Uncheck "Review what the model judges relevant before extracting findings" on
+Click "Continue" to send whatever's currently judged relevant on to extraction. "Ask the
+model" and "Include anyway" (the same actions as for reports that weren't used, see
+"Reports that weren't used" below) are there if the model left out something you want,
+but using either one *also* continues: it handles the chosen reports, then runs extraction
+and verification on everything relevant and takes you to the results, exactly as "Continue"
+would. So read through first, and use them on your last correction (or use "Ask the model
+about all N reports", shown when the list is filtered to skipped or not-yet-judged
+reports, to handle several at once). Anything you didn't act on stays exactly as it was --
+readable and recoverable later under "Not used" on the Findings tab, never lost. Uncheck "Review what the model judges relevant before extracting findings" on
 the search form if you'd rather the whole pipeline just run straight through, the way
 it always used to.
 
-The results screens mirror the CSV columns above -- an overview with a roll-up
-summary per indicator (a small extra AI call synthesizing that indicator's findings,
-hedged the same way the pipeline hedges everything else), a filterable findings
-table, and a report reader with the exact quote highlighted in the source text. You
-can mark each finding confirmed/dismissed with your own notes as you go (saved in
-`triage.db`, separate from the pipeline's own verification call), upload your own
-report files alongside a search, and export a zip of the same three CSVs from the
-Overview screen.
+Each tracked entity's results have three tabs:
+
+- **Overview** -- one tab per indicator across the top (with its finding count and, once
+  written, the confidence of its report), the selected indicator's report below (see
+  "Indicator reports"), a "Start reviewing" button, and the coverage check at the bottom.
+  Before a report is written, the indicator shows its short roll-up summary (a small extra
+  AI call synthesizing that indicator's findings, hedged the same way the pipeline hedges
+  everything else) as a "Quick take".
+- **Findings** -- a list of reports on the left and a reading pane on the right, where the
+  article opens with every finding's quote highlighted in the text (see "Reviewing by
+  report").
+- **Chat** -- free-form questions over the retrieved reports (see below).
+
+You can mark each finding confirmed/dismissed with your own notes as you go (saved in
+`triage.db`, separate from the pipeline's own verification call), add your own report
+files alongside a search ("Add reports" on the Findings tab), check what the search was
+for ("Search criteria"), and download a zip of the same three CSVs ("Export results").
+Both buttons sit beside the entity's name on every tab. While a run is going, a progress
+panel floats at the top right; once findings start arriving you can click it to start
+reviewing before the run finishes.
 
 Requires `ANTHROPIC_API_KEY` and `TAVILY_API_KEY` in the `.env` of whichever
 directory you run this command from (same lookup the CLI already uses).
 
 **Reviewing by report.** Findings are reviewed a whole report at a time, so you read each
-article once instead of revisiting it under every indicator. "Start reviewing" on the
-Overview walks every undecided finding, reports with an unreviewed *flagged* finding first,
-and Confirm/Dismiss & next stays inside a report until its last finding ("next report" on the
-button tells you when the next decision moves you on). Click a report on the Overview, or
-"Review this report" on the Findings tab, to work through just that one. The Findings table
-groups rows under their report with its progress; the "Needs review first" and "Default order"
-sorts are still there if you'd rather work by finding or by indicator.
+article once instead of revisiting it under every indicator. The Findings tab works like a
+mail client: the left pane lists reports with findings (outlet, date, title, the indicators
+it touches, and how many of its indicators you've reviewed, with flagged findings called
+out), filtered by indicator, fact-check verdict and your review status, sorted "Needs review
+first", "Newest first" or "Outlet A–Z", and searchable. Opening a report shows the article
+with every finding's quote highlighted, and its findings grouped by indicator in a numbered
+rail beside the text (or docked above it when the reading pane is too narrow for both). Each finding shows its
+assessment, quote, fact-check verdict and whether the quote was found in the text.
 
-**Screening: the model's homework.** The Screening tab lists *every* report Triage retrieved,
-not just the ones that produced findings: what was decided about each (used; relevant but
-nothing extracted; judged not relevant; skipped by the optional keyword pre-filter; not yet
-judged; unreadable), the model's one-line reason, which indicators it said the report touches,
-and -- expanded -- its per-entity reasoning. Search results with too little text to use are
-dropped before they're stored, so they can't be listed, but the tab shows how many. If a
-report was wrongly left out, **Ask the model** (for reports the model never read) sends it
-through relevance, extraction and verification, and **Include anyway** (for reports the model
-read and rejected) overrides its call and sends the report to extraction; the model's original
-reasoning is kept and the report is labelled "Included by you". A report the model judged
-against an earlier version of your indicators is flagged, since editing indicators does not
-re-judge reports already screened.
+- The small check and cross on a finding decide just that one (click again to undo).
+- **Confirm & next** / **Dismiss & next** (keys **C** / **D**; the label shows how many
+  findings it covers, e.g. "Confirm all 2 & next") decide the open indicator's undecided
+  findings together, adding the optional note to them, then move on. The button
+  says "next report" when the next step leaves this article, and "finish" at the end of the
+  list. **J** / **K** (or the arrow keys) step to the next and previous indicator.
+- "Confirm the N supported findings" confirms a report's findings that are both fact-checked
+  "supported" and found in the text, never the flagged ones. "Auto-confirm N high-confidence
+  findings" at the top of the list does the same across the whole entity (exact quote match
+  plus a supported verdict). Both are reversible, and auto-confirmed findings are marked as
+  such.
+
+"Start reviewing" on the Overview opens the list on every report with an undecided finding,
+flagged ones first (or everything, once nothing is left undecided). "All findings →" on an
+indicator report opens the list filtered to that indicator, and "Read it in the article →"
+under any cited quote opens that report at the quote.
+
+**Reports that weren't used.** The Findings tab also lists *every* report Triage retrieved that
+didn't produce findings: switch the list from **With findings** to **Not used** (the switch
+appears once at least one report was left out). Chips narrow the list by what happened to
+each report: skipped by the optional keyword pre-filter; judged not relevant; not yet judged;
+unreadable; or relevant but nothing extracted. Opening one shows the article with why it was
+left out: the model's reason, which indicators it said the report touches, its per-entity
+reasoning, and who judged it and when. If a report was wrongly left out, **Ask the model**
+(for reports the model never read) sends it through relevance, extraction and verification,
+and **Include anyway** (for reports the model read and rejected) overrides its call and sends
+the report to extraction. Either way, a report that yields findings moves to "With findings";
+the model's original reasoning is kept and the report is labelled "Included by you". A report
+the model judged against an earlier version of your indicators is flagged, since editing
+indicators does not re-judge reports already screened.
 
 **Indicator reports.** On the Overview, "Write the report" asks the model for a structured,
 sourced report on one indicator. It reads every finding you haven't dismissed and returns a
@@ -338,11 +377,15 @@ cap is recomputed whenever the report is shown. So confirming findings raises a 
 confidence without a new model call. A report goes stale when the findings under it change;
 click "Regenerate" to rewrite it.
 
-**Coverage check.** At the bottom of the Overview, Triage checks whether the reports that
-*didn't* produce findings were fairly left out. It warns when the keyword pre-filter skipped
-most reports because the press spells the entity differently, and when the model judged a
-report not relevant even though the report names the entity many times. It also lists
-reports that haven't been judged yet or have no readable text.
+**Coverage check.** At the bottom of the Overview, Triage shows how many reports were
+retrieved, used and not used (with a link to the "Not used" list), and checks whether the
+reports that *didn't* produce findings were fairly left out. It warns when the keyword
+pre-filter skipped most reports because the press spells the entity differently, and when the
+model judged a report not relevant even though the report names the entity many times. It
+also lists reports that haven't been judged yet or have no readable text, with buttons to ask
+the model about them or look at them. Search results with too little text to use are dropped
+before they're stored, so they can't be listed anywhere, but this section says how many there
+were.
 
 **Chat: ad-hoc questions over the retrieved reports.** The Chat tab lets you ask a free-form
 question about everything Triage retrieved for that entity -- things that don't map onto one of
@@ -399,7 +442,7 @@ once after setup or after changing the prompts:
   skips the call for any report that lacks your entity's name or an alias word for word.
   It's cheaper for very large batches but silently misses variant spellings such as
   "Hezbollah" for "Lebanese Hezbollah", so it's off by default; anything it skips is
-  always listed on the Screening tab.) Calls within a stage run
+  always listed under "Not used" on the Findings tab.) Calls within a stage run
   concurrently (8 at a time by default; set `model.max_concurrency` in `project.yaml`,
   or `--max-concurrency` on the CLI, and lower it if you hit rate limits).
 - On top of that: one summary call per indicator whose set of findings changed since its
@@ -412,8 +455,10 @@ once after setup or after changing the prompts:
 - In the web app, the default review-before-continuing pause (see "Review before
   extracting" above) doesn't reduce relevance calls -- every retrieved report still
   gets one -- but it's the checkpoint before extraction and verification, the two
-  priciest stages, so catching an obviously-irrelevant report there (rather than after
-  the fact on the Screening tab) means those calls never happen for it.
+  priciest stages. It can only add reports, not remove them: "Ask the model" and
+  "Include anyway" send more reports on, but there is no way to drop a report the model
+  judged relevant, so every one of those still gets its extraction and verification
+  calls.
 - Once you've confirmed/dismissed some findings, `triage score` shows how well the
   pipeline's verdicts matched your decisions (see "Checking accuracy" above). What
   isn't built yet is scoring against a hand-labeled sample of *documents*, which is

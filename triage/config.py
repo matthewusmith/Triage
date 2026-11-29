@@ -76,7 +76,7 @@ class ProjectConfig(BaseModel):
     # skip the call for any report whose text contains none of an entity's name/aliases
     # verbatim -- a cost saver for very large batches, at the price of silently missing
     # reports that use a variant spelling ("Hezbollah" vs "Lebanese Hezbollah"). Skipped
-    # reports are always recorded and shown on the Screening tab, never dropped.
+    # reports are always recorded and listed under "Not used" on the Findings tab, never dropped.
     keyword_prefilter: bool = False
 
     @model_validator(mode="after")

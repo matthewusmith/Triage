@@ -57,7 +57,6 @@ input, textarea { font-family: inherit; }
 .skeleton-sidebar-row .skeleton-line { height: 13px; width: 70%; margin-bottom: 6px; }
 .skeleton-sidebar-row .skeleton-line:last-child { height: 11px; width: 45%; margin-bottom: 0; }
 
-.skeleton-card { height: 132px; border-radius: 8px; }
 .skeleton-margin-note { height: 340px; border-radius: 8px; }
 
 .skeleton-source-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 18px; border-bottom: 1px solid var(--border-soft); }
@@ -134,7 +133,6 @@ input, textarea { font-family: inherit; }
 }
 .chip:not(.active):hover { background: var(--surface-alt); }
 .chip.active { background: var(--ink); color: var(--ledger-cream); border-color: var(--ink); }
-.chip.soft.active { background: var(--surface-alt); color: var(--ink); font-weight: 600; border-color: var(--border); }
 .results-tab {
   padding: 10px 18px; font-size: 14px; font-weight: 600; border: none; border-radius: 6px 6px 0 0;
   cursor: pointer; background: transparent; color: var(--ink-muted);
@@ -169,78 +167,13 @@ textarea { font-size: 14px; line-height: 1.5; resize: vertical; }
 .secondary-btn:hover:not(:disabled) { background: var(--surface-alt); }
 .secondary-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
-.stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 28px; }
-.stat-tile { background: var(--surface); padding: 16px 18px; }
-.stat-tile .label { margin: 0 0 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-faint); }
-.stat-tile .value { margin: 0; font-size: 15px; font-weight: 600; }
-
 .section-label { margin: 0 0 12px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-muted); }
 
-/* auto-fill instead of a hardcoded 2 columns -- scales from 1 indicator to 20 without
-   forcing a tall, cramped stack; 320px keeps the AI summary sentence readable even as
-   more columns fit at wider page widths. */
-.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; margin-bottom: 28px; }
-.indicator-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 18px; cursor: pointer; }
-.indicator-card:hover { background: var(--surface-alt); }
-.indicator-card .name { margin: 0 0 10px; font-weight: 700; font-size: 17px; }
-.indicator-card .summary { margin: 0 0 14px; font-size: 14px; line-height: 1.55; }
-.indicator-card .stats { margin: 0 0 6px; font-size: 13px; color: var(--ink-muted); }
-.indicator-card .reviewed { margin: 0; font-size: 12px; color: var(--ink-faint); }
-
-
-/* One header row per report in the Findings table when sorted "By report". Not a
-   click target itself -- the button inside it opens the report. */
-table.findings tbody tr.report-group-row { cursor: default; background: var(--surface-alt); border-bottom: 1px solid var(--border); }
-table.findings tbody tr.report-group-row td { padding: 12px 20px; }
-.report-group { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.report-group-title { margin: 0 0 2px; font-size: 14px; font-weight: 600; }
-.report-group-meta { margin: 0; font-size: 12px; color: var(--ink-muted); }
-.report-group-actions { display: flex; align-items: center; gap: 14px; white-space: nowrap; }
-.report-group-progress { font-size: 12px; color: var(--ink-muted); }
-
-/* No overflow:hidden here -- that would make the table itself the nearest "scrolling
-   ancestor" for position:sticky purposes and silently break the sticky header below,
-   since the page (not the table) is what actually scrolls. The corner radius that
-   overflow:hidden used to clip for us is instead carved directly into the header's and
-   last row's own corner cells. */
-table.findings { width: 100%; border-collapse: collapse; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
-table.findings thead th {
-  position: sticky; top: 0; z-index: 2;
-  text-align: left; background: var(--surface-alt); border-bottom: 1px solid var(--border); padding: 12px 20px;
-  font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--ink-muted);
-}
-table.findings thead th:first-child { border-top-left-radius: 8px; }
-table.findings thead th:last-child { border-top-right-radius: 8px; }
-table.findings tbody tr:last-child td:first-child { border-bottom-left-radius: 8px; }
-table.findings tbody tr:last-child td:last-child { border-bottom-right-radius: 8px; }
-table.findings tbody tr { border-bottom: 1px solid var(--border-soft); cursor: pointer; }
-table.findings tbody tr.finding-row:hover { background: var(--surface-alt); }
-table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 .status-pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-.finding-assessment { margin: 0 0 6px; font-family: 'Source Serif 4', Georgia, serif; font-size: 15px; line-height: 1.5; }
-.finding-quote { margin: 0; font-size: 13px; font-style: italic; color: var(--ink-muted); }
 
 .report-grid { display: grid; grid-template-columns: 1fr 320px; gap: 48px; align-items: start; }
 .report-body p { font-family: 'Source Serif 4', Georgia, serif; font-size: 17px; line-height: 1.75; margin: 0 0 20px; }
 .report-body mark { background: var(--highlight); color: var(--ink); padding: 1px 2px; border-radius: 4px; }
-.margin-note { position: sticky; top: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px; }
-.sibling-finding-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%;
-  padding: 9px 10px; margin-bottom: 4px; border: 1px solid transparent; border-radius: 6px;
-  background: none; cursor: pointer; text-align: left; font-family: inherit;
-}
-.sibling-finding-row:hover { background: var(--surface-alt); }
-.sibling-finding-row.active { background: var(--surface-alt); border-color: var(--border); cursor: default; }
-.sibling-finding-row .sibling-indicator { font-size: 13px; font-weight: 600; color: var(--ink); }
-.sibling-finding-row .status-pill { font-size: 11px; padding: 3px 9px; }
-.pager { display: flex; align-items: center; gap: 4px; }
-.pager .icon-btn { width: 30px; height: 30px; }
-
-.progressive-banner {
-  background: var(--surface-alt); color: var(--ink); border: 1px solid var(--border);
-  border-radius: 6px; padding: 10px 14px; font-size: 14px; margin-bottom: 16px; cursor: pointer;
-}
-.progressive-banner:hover { background: var(--border-soft); }
 
 /* --- Job status bar: one prominent, reusable "a run is in progress" display, replacing
    what used to be scattered plain-text status lines (see renderJobStatusBar). --------- */
@@ -270,10 +203,10 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 .job-status-cta { margin: 8px 0 0; font-size: 13px; font-weight: 600; color: var(--accent); }
 
 /* Floating instance (see render()): fixed above the page instead of inline in any one
-   view, so it stays on screen through scrolling and navigation alike. One of three
-   places (with the toast and the off-canvas sidebar drawer) that gets the Flat
-   Reading Room Rule's shadow exception, reused rather than inventing a new elevation
-   value, because this is exactly that "temporary, above the page" case. */
+   view, so it stays on screen through scrolling and navigation alike. It takes the
+   Flat Reading Room Rule's float shadow (see DESIGN.md's Elevation & Depth), the same
+   value as the toast, drawer and modal, because this is exactly that "temporary, above
+   the page" case. */
 .job-status-float {
   /* Clears the topbar plus every view's own top-right action row (Search criteria /
      Export results on the results view) -- those sit roughly 105-150px down, not just
@@ -284,12 +217,6 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 }
 @media (max-width: 720px) {
   .job-status-float { top: auto; bottom: 16px; left: 16px; right: 16px; width: auto; }
-}
-
-.bulk-bar {
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  background: var(--surface-alt); border: 1px solid var(--border); border-radius: 6px;
-  padding: 10px 14px; margin-bottom: 16px; font-size: 13px; color: var(--ink-muted);
 }
 
 .key-hint {
@@ -344,10 +271,10 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 .chat-input-row textarea { flex: 1; }
 .chat-input-row .primary-btn { padding: 12px 22px; }
 
-/* The Flat Reading Room Rule's shadow exception (see DESIGN.md's Elevation & Depth)
-   -- the toast and the off-canvas sidebar drawer are the only other things that get
-   this box-shadow, reused rather than inventing a new elevation value, because this
-   is exactly the "temporary, above the page" case the rule reserves it for. */
+/* The Flat Reading Room Rule's float shadow (see DESIGN.md's Elevation & Depth) --
+   shared with the toast, the off-canvas sidebar drawer and the floating job-status
+   panel rather than inventing a new elevation value, because this is exactly the
+   "temporary, above the page" case the rule reserves it for. */
 .modal-scrim { position: fixed; inset: 0; background: rgba(36,31,24,0.35); z-index: 35; }
 .modal {
   position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
@@ -366,18 +293,11 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 
 @media (max-width: 720px) {
   .page { padding: 24px 16px 60px; }
-  .card-grid, .stat-grid { grid-template-columns: 1fr; }
   .report-grid { grid-template-columns: 1fr; }
-  table.findings, table.findings thead, table.findings tbody, table.findings tr, table.findings td { display: block; }
-  table.findings thead { display: none; }
-  table.findings td[data-label]::before {
-    content: attr(data-label); display: block; margin-bottom: 4px; font-size: 11px; font-weight: 600;
-    text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-faint);
-  }
 
   /* The sidebar becomes an off-canvas drawer rather than permanently consuming
-     horizontal space -- one of two places (with the toast) where the Flat Reading
-     Room Rule's shadow exception applies, since an open drawer is meant to read as
+     horizontal space -- one of the places where the Flat Reading Room Rule's float
+     shadow applies, since an open drawer is meant to read as
      temporarily above the page. */
   .sidebar {
     position: fixed; top: 0; left: 0; bottom: 0; z-index: 30; width: 82vw; max-width: 300px;
@@ -393,18 +313,12 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
   .sidebar { transition: none; }
 }
 
-/* --- Overview: pointer to the Screening tab ------------------------------------------- */
+/* --- Link buttons --------------------------------------------------------------------- */
 .link-btn { background: none; border: none; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
 
-/* --- Screening tab: every retrieved report and what screening decided about it -------- */
-.screening-summary { margin: 0 0 8px; font-size: 14px; color: var(--ink-muted); }
+/* --- Screening rows (review gate) and verdict details (gate + "Not used" rail) ------ */
 .screening-chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .chip-count { opacity: 0.7; font-weight: 400; margin-left: 2px; }
-.screening-note { margin: 0 0 16px; max-width: 760px; font-size: 13px; line-height: 1.55; color: var(--ink-muted); }
-.screening-indicators { margin: 10px 0 0; padding: 12px 16px; border: 1px solid var(--border-soft); border-radius: 6px; background: var(--surface); font-size: 13px; }
-.screening-indicators dt { font-weight: 600; margin-top: 8px; }
-.screening-indicators dt:first-child { margin-top: 0; }
-.screening-indicators dd { margin: 2px 0 0; color: var(--ink-muted); line-height: 1.5; }
 
 .screening-list { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); overflow: hidden; }
 .screening-row { padding: 14px 18px; border-bottom: 1px solid var(--border-soft); }
@@ -426,9 +340,6 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 .screening-detail { margin-top: 12px; padding: 12px 14px; border-radius: 6px; background: var(--surface-alt); font-size: 13px; }
 .screening-detail-line { margin: 0 0 6px; line-height: 1.5; color: var(--ink-muted); }
 .screening-detail-line:last-child { margin-bottom: 0; }
-.screening-mentions { width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: 13px; }
-.screening-mentions th, .screening-mentions td { text-align: left; vertical-align: top; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--border-soft); }
-.screening-mentions th { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-faint); }
 
 /* Narrow-column stand-in for .screening-mentions (the review gate's list) -- a card
    per entity instead of a 4-column table, so a long "reason" line doesn't cram against
@@ -463,8 +374,8 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 /* The list column (380px) is too narrow for the wide layout's side-by-side title-block
    + status-column arrangement -- it just strands the pill against empty space. Stack
    everything and float the pill/tags above the title instead, same shape the ≤720px
-   breakpoint already uses for the (wide) Screening tab, just applied here regardless
-   of viewport width since it's the column that's narrow, not necessarily the screen. */
+   breakpoint gives a screening row, just applied here regardless of viewport width
+   since it's the column that's narrow, not necessarily the screen. */
 .review-gate-list .screening-row-head { flex-direction: column; }
 .review-gate-list .screening-row-side {
   flex-direction: row; align-items: center; flex-wrap: wrap; order: -1; margin-bottom: 6px;
@@ -699,7 +610,6 @@ table.findings tbody td { padding: 16px 20px; vertical-align: top; }
 .rp-tab.active .rt-open { border-color: #fff; }
 
 .rp-card { order: 2; flex: 0 0 calc(100% + 84px); margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 22px; align-items: start; }
-.rp-assess { margin: 0 0 8px; font: 400 16px/1.5 'Source Serif 4', Georgia, serif; }
 .rp-flags { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font: 400 12px/1.4 'IBM Plex Sans', system-ui, sans-serif; }
 .rp-ground-ok { color: var(--supported-fg); } .rp-ground-warn { color: var(--overstated-fg); } .rp-ground-bad { color: var(--dismissed-fg); }
 .rp-note { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--border-soft); font: 400 12.5px/1.5 'IBM Plex Sans', system-ui, sans-serif; color: var(--ink-muted); }
@@ -790,7 +700,6 @@ sup.qn { margin: 0 1px 0 2px; font: 700 10px/1 'IBM Plex Sans', system-ui, sans-
   .rp-tab:not(.active) .rp-count { display: inline-block; }
 
   .rp-card { display: block; margin-top: 0; padding: 0 12px 12px 14px; }
-  .rp-assess { font-size: 15px; }
   /* a card can hold several findings and run taller than the rail: keep the decision in reach */
   .rp-card-act { position: sticky; bottom: 0; z-index: 1; margin: 10px -12px -12px -14px; padding: 10px 12px 12px 14px; background: #fff; border-top: 1px solid var(--border-soft); box-shadow: 0 -10px 10px -10px rgba(36, 31, 24, 0.25); border-radius: 0 0 6px 6px; }
   .rp-note-clamp { -webkit-line-clamp: 4; }

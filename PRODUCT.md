@@ -49,23 +49,28 @@ An analyst's session: enter a group name, optional aliases, one or more indicato
 timeframe (a relative preset or an explicit date range) into the web app's search
 form. Submitting kicks off a background pipeline run: Tavily search -> ingest ->
 relevance triage -> (by default) a pause for the analyst's review -> extraction ->
-verification -> an indicator-level roll-up summary. The pause exists so the analyst
-sees what the model judged relevant, and why, before the pipeline spends its two
-costliest passes (extraction, verification) on it -- a master-detail screen (report
-list left, reading pane right) that reuses the Screening screen's own row data and
-"Ask the model"/"Include anyway" actions, ending in a "Continue" the analyst clicks
-when satisfied. A per-search checkbox on the form skips the pause for an analyst who'd
-rather the run go straight through, as it always used to. The analyst then works an
-Overview screen (stats, one card per indicator with a synthesized summary sentence, a
-list of the source reports returned) and a Findings screen (filterable by
-verification status, indicator, and the analyst's own review status), opening a
-Report view per finding that highlights the exact quote in the original article and
-lets the analyst mark it confirmed/dismissed with a note before moving to the next
-finding. A Screening screen lists every retrieved report -- including the ones the
-model excluded -- with its reasoning, and lets the analyst send a wrongly excluded
-report back through the pipeline (the same mechanism the pre-continue review pause
-uses). An analyst can also upload their own report files (.pdf/.txt/.md) alongside a
-Tavily search. A session ends with exporting the reviewed results as CSVs (one row
+verification -> event dating -> an indicator-level roll-up summary. The pause exists
+so the analyst sees what the model judged relevant, and why, before the pipeline
+spends its two costliest passes (extraction, verification) on it -- a master-detail
+screen (report list left, reading pane right) ending in a "Continue" the analyst
+clicks when satisfied. "Ask the model"/"Include anyway" are offered there for reports
+the model left out; using one is itself the analyst acting on the review, so it also
+runs the rest of the pipeline through to done, the same as "Continue". A per-search checkbox on the form skips the pause for an analyst who'd
+rather the run go straight through, as it always used to. The analyst then works
+three tabs. The Overview has one tab per indicator, the selected indicator's sourced
+report (or, before one is written, its synthesized summary sentence), a "Start
+reviewing" button, and a coverage check on the reports that weren't used. The
+Findings tab works like a mail client: a list of reports on the left (filterable by
+indicator, verification status and the analyst's own review status, and sortable),
+and the open report on the right with every finding's quote highlighted in the
+article and its findings grouped by indicator beside the text, where the analyst
+confirms or dismisses them (with an optional note) and moves on to the next
+indicator or report. The same list switches to "Not used" to show every retrieved
+report that produced no findings -- including the ones the model excluded -- with its
+reasoning, and lets the analyst send a wrongly excluded report back through the
+pipeline (the same mechanism the pre-continue review pause uses). The Chat tab
+answers free-form questions over the retrieved reports with citations. An analyst can
+also upload their own report files (.pdf/.txt/.md) alongside a Tavily search. A session ends with exporting the reviewed results as CSVs (one row
 per finding, plus two relevance-summary files) for further analysis outside the tool.
 The same workflow exists as a CLI (`triage init/search/ingest/run/export/status`) for
 scripting or non-web use -- there, running stages one at a time (`ingest`,
@@ -89,7 +94,7 @@ scripting or non-web use -- there, running stages one at a time (`ingest`,
   durable multi-user queue. Only one run per project at a time: a second search or
   upload for a project that's already running is refused (HTTP 409). A run paused for
   the analyst's relevance review frees that slot immediately -- it isn't "running"
-  while waiting on a person -- so a Screening-style recheck or the eventual "Continue"
+  while waiting on a person -- so an "Ask the model"/"Include anyway" recheck or the eventual "Continue"
   isn't blocked behind its own pause.
 - Requires `ANTHROPIC_API_KEY` and `TAVILY_API_KEY` per local install; no built-in
   auth, accounts, or multi-tenant data separation, by design (see Users).
@@ -99,7 +104,7 @@ scripting or non-web use -- there, running stages one at a time (`ingest`,
 - Relevance screening asks the model about every retrieved report by default. An optional
   keyword pre-filter (off by default) skips reports that lack the entity's name/aliases
   verbatim; it saves calls but misses variant spellings, and whatever it skips stays visible
-  and recoverable on the Screening screen. Editing indicators does not re-judge reports that
+  and recoverable under "Not used" on the Findings tab. Editing indicators does not re-judge reports that
   already have a verdict (they're flagged as judged against an earlier indicator list).
 - `triage score` measures how often the analyst's own confirm/dismiss decisions
   agree with the pipeline's verdicts (precision of surfaced findings, with confidence

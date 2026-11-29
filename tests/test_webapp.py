@@ -240,7 +240,7 @@ def test_continue_is_refused_while_another_run_is_in_progress(client, monkeypatc
 def test_screening_recheck_is_allowed_while_awaiting_review(client, tmp_path):
     # Pausing after relevance frees the project's job slot right away -- the analyst
     # should be able to act on a screening row (ask the model / include) without
-    # "already running", the same way they could from the retrospective Screening tab.
+    # "already running", the same way they could later from the "Not used" list.
     # (Report A is still pending extraction at this point too, since it was never
     # reached before the pause -- what the recheck's background job then does with
     # that is exercised elsewhere; this test only cares that it isn't refused.)
@@ -879,7 +879,7 @@ def test_a_missing_report_file_does_not_break_the_findings_page(client, tmp_path
     assert resp.get_json()["reports"][str(doc_b)]["title"] == "second.txt"
 
 
-# --- Screening tab: every retrieved report, why it was or wasn't used, and re-checking -----------
+# --- Screening data ("Not used" list, review gate): every retrieved report, why it was or wasn't used, and re-checking
 
 NOT_RELEVANT_TEXT = "Source: https://blog.example/x\nTitle: Passing Mention\n\nOfficials mentioned Test Group briefly. Its treasurer resigned after an audit found irregularities."
 SKIPPED_TEXT = "Source: https://news.example/y\nTitle: Skipped Story\n\nThe group's treasurer was replaced after an audit found irregularities in the accounts."
